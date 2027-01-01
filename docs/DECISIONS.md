@@ -51,3 +51,16 @@
 - **Rationale:**
   - Preserves true single-file portability (copy one `.exe`, double-click or run from terminal), low memory usage, and fast startup on modest laptops.
   - Keeps headless CLI usage first-class alongside the tray/dashboard mode.
+
+## ADR-0006: Opt-In Privacy / Relay-Only Mode (`-private`)
+
+- **Status:** Accepted
+- **Date:** 2027-01-02
+- **Decision:** Provide an opt-in `-private` runtime flag (and profile setting in Pass 4) that hides the user's public IP, local LAN IPs, real OS hostname, and machine fingerprint from tailnet peers by forcing DERP-only relaying (`TS_DEBUG_ALWAYS_USE_DERP`, `TS_DEBUG_OMIT_LOCAL_ADDRS`, `TS_DISABLE_PORTMAPPER`) and scrubbing `tailcfg.Hostinfo` via `hostinfo.RegisterHostinfoNewHook`.
+- **Rationale:**
+  - Standard Tailscale NAT traversal discovers and distributes public STUN/UPnP endpoints and local LAN IPs to peers so WireGuard can connect directly over UDP; when connecting to third-party or shared-in peers, users may prefer not to expose their home/public IP or real Windows computer name.
+  - Implementing this as a runtime flag inside the single binary avoids maintaining a separate relay-only build while preserving fast direct UDP by default for users connecting strictly to their own devices.
+- **Known limits & trade-offs:**
+  - All peer traffic traverses Tailscale DERP relays over TLS/TCP 443 (higher latency and lower peak throughput than direct UDP).
+  - Tailscale's own control and DERP servers still observe the connection source IP unless routed over a VPN.
+  - Peers still see the chosen node hostname, Tailscale `100.x.y.z` IP, Tailscale account identity (for shared nodes), and the node's nearest DERP relay region (rough geographic region, not IP or ISP).

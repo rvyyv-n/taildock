@@ -83,10 +83,11 @@ go test ./...
 | 1.3 | **Mapping parser & fail-fast validation:** fix `parseMapping` so URLs containing `=` in query strings don't mis-split without a local port prefix; validate all flags and pre-check/pre-bind local listeners *before* booting `tsnet` | Medium | S |
 | 1.4 | **Fix `-verbose` inversion:** wire `srv.Logf = log.Printf` when `-verbose` is set and leave `nil` otherwise | High | S |
 | 1.5 | **Telemetry suppression across dev & slim builds:** keep `ts_omit_logtail` in slim builds and suppress `logtail` uploads in non-slim dev builds (default `TS_NO_LOGS_NO_SUPPORT` unless explicitly opted in), verifying no unwanted telemetry upload runs | Low / Privacy | S |
-| 1.6 | **Exclusive state-dir lockfile (`internal/lock`):** prevent two instances from sharing one state directory and kicking each other off the Tailscale control server, with clean release on exit | Medium | S |
-| 1.7 | **Foundation unit tests:** cover mapping parser edge cases (query strings with `=`, invalid specs), loopback guard & warning paths, fail-fast pre-bind checks, verbose/telemetry defaults, and lockfile contention/release | Gate | S |
+| 1.6 | **Privacy / relay-only mode (`-private`):** opt-in mode that forces DERP-only relaying (`TS_DEBUG_ALWAYS_USE_DERP`), suppresses local LAN endpoints (`TS_DEBUG_OMIT_LOCAL_ADDRS`), disables router UPnP/NAT-PMP/PCP (`TS_DISABLE_PORTMAPPER`), and scrubs `Hostinfo` metadata (`hostinfo.RegisterHostinfoNewHook`: never leak OS hostname, OS build/version, device model, or package info; use a generic default node name when `-hostname` is omitted) so peers cannot see your public IP, LAN IPs, or machine fingerprint | Privacy | M |
+| 1.7 | **Exclusive state-dir lockfile (`internal/lock`):** prevent two instances from sharing one state directory and kicking each other off the Tailscale control server, with clean release on exit | Medium | S |
+| 1.8 | **Foundation unit tests:** cover mapping parser edge cases (query strings with `=`, invalid specs), loopback guard & warning paths, fail-fast pre-bind checks, verbose/telemetry defaults, `-private` knob/hostinfo scrubbing, and lockfile contention/release | Gate | S |
 
-**Pass 1 acceptance:** Monolith split cleanly into `internal/` packages, CLI fails fast on bad flags/ports before `tsnet` boots, loopback binding and state-dir locking are enforced by tests, and `go vet`/`go test`/`-Slim` pass.
+**Pass 1 acceptance:** Monolith split cleanly into `internal/` packages, CLI fails fast on bad flags/ports before `tsnet` boots, loopback binding, `-private` relay/hostinfo privacy mode, and state-dir locking are enforced by tests, and `go vet`/`go test`/`-Slim` pass.
 
 ### Pass 2: Transport/Proxy Hardening, Graceful Teardown & Data-Plane Tests [Pending]
 
@@ -134,7 +135,7 @@ go test ./...
 
 | # | Task | Effort |
 |:---|:---|:---:|
-| 4.1 | **Saved profiles & config file:** store named presets in `%LOCALAPPDATA%\taildock\config.json` (or OS user config dir) supporting `-config`, `-profile <name>`, default profile auto-load, and explicit CLI flag overrides | M |
+| 4.1 | **Saved profiles & config file:** store named presets in `%LOCALAPPDATA%\taildock\config.json` (or OS user config dir) supporting `-config`, `-profile <name>`, default profile auto-load, custom `hostname`, `private` mode, and explicit CLI flag overrides | M |
 | 4.2 | **Cleaner first-run login & browser launch:** deduplicate `tsnet`'s repeated 5-second auth URL spam, print the login URL cleanly once, and add `-open` to launch it automatically in the default browser | S |
 | 4.3 | **Peer & latency diagnostics:** upgrade `-peers` to show direct UDP vs. DERP relay status, shared-from-another-tailnet badge, and OS; add `-ping <host>` using `LocalClient.Ping` | S |
 | 4.4 | **Config & diagnostics tests:** unit tests for profile loading, validation, and CLI-override merging, auth URL deduplication, and `-peers` / `-ping` formatting | S |
