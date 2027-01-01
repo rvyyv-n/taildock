@@ -197,10 +197,10 @@ Development is organized into six logical phases (Passes 0–9) in [docs/ROADMAP
 
 - **Phase 0 — Foundation & Baseline (`v0.1`, Done — Pass 0):** Repository scaffold, v0.1 baseline, slim modular build scripts, ADRs.
 - **Phase 1 — Core Architecture & Hardening (`v0.2`, Done — Passes 1–2):** Modular `internal/` packages, loopback/Host/Origin security guards, fail-fast pre-bind validation, opt-in `-private` relay-only mode, state lockfile, redirect/cookie rewriting, pooled HTTP transport & timeouts, RFC 9110 proxy hygiene, graceful shutdown, and unit tests.
-- **Phase 2 — Power-User Networking, Profiles & Diagnostics (`v0.3`, Passes 3–4):** Dual SOCKS5+HTTP proxy mux, reverse `-expose`, `-exit-node`, saved JSON profiles, cleaner first-run login + `-open`, and direct-vs-DERP `-peers` & `-ping`.
+- **Phase 2 — Power-User Networking, Profiles & Diagnostics (`v0.3`, Passes 3–4):** Dual SOCKS5+HTTP proxy mux, reverse `-expose`, `-exit-node`, `-preserve-host` for DPoP apps, saved JSON profiles (Windows/Linux/macOS), cleaner first-run login/log hygiene + `-open`, and direct-vs-DERP `-peers` & `-ping`.
 - **Phase 3 — Live Control Plane & Embedded Dashboard (`v0.4`, Passes 5–6):** Live runtime tunnel manager, CSRF/DNS-rebinding-hardened localhost JSON API, and embedded web dashboard (`//go:embed`, no Electron).
-- **Phase 4 — Windows Desktop Companion & Optional PAC (`v0.5`, Passes 7–8):** Zero-CGo Windows system tray, single-instance handoff, optional `shell:startup` autostart, and crash-safe per-user HKCU PAC routing (`*.ts.net` and `100.64.0.0/10`).
-- **Phase 5 — Cross-Platform CI, Releases & Documentation (`v1.0`, Pass 9):** Automated CI + size-budget checks, tag-driven multi-arch GitHub Releases with checksums, and complete user guides.
+- **Phase 4 — Desktop Companion (Windows & Linux) & Optional PAC (`v0.5`, Passes 7–8):** Zero-CGo Windows tray + Linux zero-root autostart (`systemd --user` / XDG) & tray/headless parity, single-instance handoff, and crash-safe per-user PAC routing (`*.ts.net` and `100.64.0.0/10`).
+- **Phase 5 — Cross-Platform CI, Releases & Documentation (`v1.0`, Pass 9):** Automated CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, and complete Windows & Linux user guides.
 
 ---
 
