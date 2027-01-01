@@ -38,7 +38,7 @@
 - **Date:** 2027-01-02
 - **Decision:**
   - All local listeners (forwards, SOCKS5/HTTP proxy, embedded dashboard API) default strictly to `127.0.0.1` and reject accidental wildcard shorthand (`:port` normalizes to `127.0.0.1:port`).
-  - Future browser auto-routing (Pass 4) will be opt-in and implemented via a local PAC script registered only under per-user Windows `HKCU` Internet Settings, with mandatory backup/restore on exit and stale-state recovery on startup.
+  - Future browser auto-routing (Phase 4 / Pass 8) will be opt-in and implemented via a local PAC script registered only under per-user Windows `HKCU` Internet Settings, with mandatory backup/restore on exit and stale-state recovery on startup.
 - **Rationale:**
   - Unauthenticated listeners bound to `0.0.0.0` would expose the user's private tailnet to the entire local Wi-Fi/LAN.
   - Per-user `HKCU` PAC routing requires zero admin rights and scopes routing strictly to `*.ts.net` and `100.64.0.0/10` while leaving normal internet traffic `DIRECT`, but must never leave a user with broken browser networking if the app crashes or Group Policy locks proxy settings.
@@ -47,7 +47,7 @@
 
 - **Status:** Accepted
 - **Date:** 2027-01-02
-- **Decision:** Deliver desktop UI capabilities (Passes 3–4) as an embedded lightweight web dashboard (`//go:embed`) paired with a zero-CGo native system tray inside the same ~18 MB Go executable, rather than bundling Electron or WebView2 wrappers.
+- **Decision:** Deliver desktop UI capabilities (Phases 3–4, Passes 5–8) as an embedded lightweight web dashboard (`//go:embed`) paired with a zero-CGo native system tray inside the same ~18 MB Go executable, rather than bundling Electron or WebView2 wrappers.
 - **Rationale:**
   - Preserves true single-file portability (copy one `.exe`, double-click or run from terminal), low memory usage, and fast startup on modest laptops.
   - Keeps headless CLI usage first-class alongside the tray/dashboard mode.

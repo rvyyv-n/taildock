@@ -171,22 +171,22 @@ Remove-Item "$env:LOCALAPPDATA\taildock" -Recurse -Force
 | MagicDNS resolution | Yes (for forwards & proxy) | Yes (system-wide) |
 | Local HTTP/WebSocket & TCP port forwarding | Yes | Direct routing |
 | System-wide virtual NIC (`100.x.y.z` everywhere) | No | Yes |
-| Automatic `*.ts.net` browser routing (per-user PAC) | Planned (Pass 4) | Built-in |
-| Embedded localhost dashboard & Windows system tray | Planned (Passes 3–4) | Built-in |
+| Automatic `*.ts.net` browser routing (per-user PAC) | Planned (Phase 4) | Built-in |
+| Embedded localhost dashboard & Windows system tray | Planned (Phases 3–4) | Built-in |
 | Single portable executable (~17 MB) | Yes | No |
 
 ---
 
 ## Roadmap
 
-Development is organized into numbered build passes in [docs/ROADMAP.md](docs/ROADMAP.md):
+Development is organized into six logical phases (Passes 0–9) in [docs/ROADMAP.md](docs/ROADMAP.md):
 
-- **Pass 0 (Done):** Repository scaffold, v0.1 baseline, slim modular build scripts, ADRs.
-- **Pass 1:** Core hardening & v0.1 audit fixes (loopback guard, redirect/cookie rewriting, state lockfile, pooled HTTP transport & timeouts, graceful shutdown, unit tests).
-- **Pass 2:** Dual SOCKS5+HTTP proxy mux, saved JSON profiles, cleaner first-run login + `-open`, direct-vs-DERP peer diagnostics & `-ping`, reverse `-expose`, and `-exit-node`.
-- **Pass 3:** Embedded localhost web dashboard (`//go:embed`) + live tunnel control API (no Electron).
-- **Pass 4:** Zero-CGo Windows system tray + optional crash-safe per-user PAC routing (`*.ts.net` and `100.64.0.0/10`).
-- **Pass 5:** Cross-platform CI, prebuilt GitHub Releases, and user guides.
+- **Phase 0 — Foundation & Baseline (`v0.1`, Done — Pass 0):** Repository scaffold, v0.1 baseline, slim modular build scripts, ADRs.
+- **Phase 1 — Core Architecture & Hardening (`v0.2`, Passes 1–2):** Modular `internal/` packages, loopback guard, fail-fast pre-bind validation, state lockfile, redirect/cookie rewriting, pooled HTTP transport & timeouts, RFC 9110 proxy hygiene, graceful shutdown, and unit tests.
+- **Phase 2 — Power-User Networking, Profiles & Diagnostics (`v0.3`, Passes 3–4):** Dual SOCKS5+HTTP proxy mux, reverse `-expose`, `-exit-node`, saved JSON profiles, cleaner first-run login + `-open`, and direct-vs-DERP `-peers` & `-ping`.
+- **Phase 3 — Live Control Plane & Embedded Dashboard (`v0.4`, Passes 5–6):** Live runtime tunnel manager, CSRF/DNS-rebinding-hardened localhost JSON API, and embedded web dashboard (`//go:embed`, no Electron).
+- **Phase 4 — Windows Desktop Companion & Optional PAC (`v0.5`, Passes 7–8):** Zero-CGo Windows system tray, single-instance handoff, optional `shell:startup` autostart, and crash-safe per-user HKCU PAC routing (`*.ts.net` and `100.64.0.0/10`).
+- **Phase 5 — Cross-Platform CI, Releases & Documentation (`v1.0`, Pass 9):** Automated CI + size-budget checks, tag-driven multi-arch GitHub Releases with checksums, and complete user guides.
 
 ---
 
