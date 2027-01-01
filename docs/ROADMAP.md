@@ -35,7 +35,7 @@ go test ./...
 
 | # | Task | Effort |
 |:---|:---|:---:|
-| 0.1 | Initialize `E:\Rayan\Code\Repos\taildock` (`github.com/rvyyv-n/taildock`) with Go module, MIT license, `.gitignore`, `.gitattributes`, `.editorconfig` | S |
+| 0.1 | Initialize `github.com/rvyyv-n/taildock` with Go module, MIT license, `.gitignore`, `.gitattributes`, `.editorconfig` | S |
 | 0.2 | Migrate v1 prototype as-is to `cmd/taildock/main.go` | S |
 | 0.3 | Add `scripts/build.ps1` and `scripts/build.sh` with standard and `-Slim` (`ts_omit_*` + `-s -w`) build modes | S |
 | 0.4 | Write `README.md`, `AGENTS.md`, `t3.json`, `docs/DECISIONS.md`, and `docs/ROADMAP.md` | S |

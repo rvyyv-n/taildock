@@ -1,77 +1,190 @@
-# taildock
+<div align="center">
 
-**Portable, zero-admin userspace client for Tailscale.**
+<h1>taildock</h1>
 
-`taildock` embeds a real Tailscale node (WireGuard, NAT traversal, DERP relay fallback, MagicDNS) inside a single standalone executable using Tailscale's open-source [`tsnet`](https://pkg.go.dev/tailscale.com/tsnet) library—no Windows installer, no virtual network driver, no system service, and no administrator / UAC elevation required.
+<p>
+  <strong>Portable, zero-admin userspace client for Tailscale.</strong><br />
+  Reach tailnet web apps, SSH, and internal services from locked-down machines—no installer, no drivers, no UAC prompt.
+</p>
 
-Built for locked-down work, school, and shared laptops where installing the standard Tailscale client isn't possible.
+<p>
+  <img src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-161b22?style=flat-square" alt="Platform: Windows, macOS, Linux" />
+  <img src="https://img.shields.io/badge/engine-Go%20%2B%20tsnet-00add8?style=flat-square" alt="Go + tsnet" />
+  <img src="https://img.shields.io/badge/privileges-zero%20admin-2ea043?style=flat-square" alt="Zero admin required" />
+  <img src="https://img.shields.io/badge/slim%20binary-~17%20MB-5b6cff?style=flat-square" alt="Slim binary ~17 MB" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6e7681?style=flat-square" alt="MIT License" /></a>
+</p>
 
-> **Disclaimer:** `taildock` is an independent, unofficial open-source project built on Tailscale's open-source `tsnet` Go library. It is not affiliated with, sponsored by, or endorsed by Tailscale Inc. "Tailscale" is a registered trademark of Tailscale Inc.
+<p>
+  <a href="#quick-start"><b>Quick Start</b></a> &nbsp;&middot;&nbsp;
+  <a href="#highlights">Highlights</a> &nbsp;&middot;&nbsp;
+  <a href="#usage">Usage</a> &nbsp;&middot;&nbsp;
+  <a href="#comparison">Comparison</a> &nbsp;&middot;&nbsp;
+  <a href="#roadmap">Roadmap</a> &nbsp;&middot;&nbsp;
+  <a href="docs/DECISIONS.md">Decisions</a>
+</p>
 
-## Status
+</div>
 
-Currently at **v0.1 baseline** (CLI userspace HTTP/WebSocket reverse proxy, raw TCP forwarder, and HTTP/CONNECT proxy). See [docs/ROADMAP.md](docs/ROADMAP.md) for the planned build passes—including core hardening, combined SOCKS5+HTTP proxying, saved profiles, an embedded local dashboard, a zero-CGo Windows system tray, and optional per-user PAC routing for `*.ts.net` and `100.64.0.0/10`.
+---
+
+## Why taildock
+
+The official Tailscale Windows client requires administrator privileges to install its Wintun virtual network driver and background service. On work, school, or shared laptops where UAC elevation isn't available—and WSL isn't installed—you're locked out of your own tailnet.
+
+**taildock** embeds Tailscale's open-source [`tsnet`](https://pkg.go.dev/tailscale.com/tsnet) userspace networking stack (WireGuard encryption, NAT traversal, DERP relay fallback, and MagicDNS) inside a single portable Go executable. Run it as a standard user to bridge tailnet web apps, WebSockets, SSH, RDP, and proxies onto `localhost`—with zero system footprint.
+
+> [!NOTE]
+> **Early baseline (v0.1):** The core userspace CLI works today (HTTP/WebSocket reverse proxy, raw TCP forwarder, HTTP/CONNECT proxy, peer listing). Core hardening, combined SOCKS5+HTTP proxying, saved profiles, an embedded dashboard, and a Windows system tray with optional per-user PAC routing are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Highlights
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>Zero admin, zero footprint</strong><br />
+      No MSI installer, no Wintun driver, no Windows service, and no registry edits. Delete the binary and state folder to remove it completely.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Real Tailscale transport</strong><br />
+      Full WireGuard end-to-end encryption, direct UDP hole-punching, automatic DERP relay fallback, and MagicDNS host resolution.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Web &amp; WebSocket ready</strong><br />
+      Reverse-proxy HTTP or Tailscale HTTPS apps (including streaming responses and WebSockets) straight to a clean <code>127.0.0.1</code> port.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>Raw TCP forwarding</strong><br />
+      Tunnel SSH, RDP, databases, or any TCP service from a tailnet IP or MagicDNS name to localhost in one flag.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Built-in tailnet proxy</strong><br />
+      Spin up a local HTTP/HTTPS proxy onto your tailnet for browsers, curl, or CLI tools—with combined SOCKS5+HTTP multiplexing planned next.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Slim &amp; telemetry-free builds</strong><br />
+      Modular <code>ts_omit_*</code> builds trim the single binary from 31.5 MB down to ~17.2 MB and strip background <code>logtail</code> uploads.
+    </td>
+  </tr>
+</table>
+
+---
 
 ## Quick Start
 
-### Build & install (Windows PowerShell)
+### Build from source
 
+Requires **Go 1.27+**.
+
+**Windows (PowerShell):**
 ```powershell
-# Slim ~17 MB build (stripped, omits unused Tailscale subsystems and logtail telemetry)
+git clone https://github.com/rvyyv-n/taildock.git
+cd taildock
 .\scripts\build.ps1 -Slim -Install
 ```
 
-Or build without installing:
-
-```powershell
-.\scripts\build.ps1 -Slim
-```
-
-On macOS / Linux:
-
+**macOS & Linux:**
 ```bash
+git clone https://github.com/rvyyv-n/taildock.git
+cd taildock
 ./scripts/build.sh --slim --install
 ```
 
-### Usage
+The `-Slim` / `--slim` build compiles a stripped `CGO_ENABLED=0` binary (~17.2 MB on Windows `amd64`) into `$HOME/.local/bin` with unused Tailscale subsystems and `logtail` telemetry omitted. Omit `-Install` / `--install` to output into `dist/` instead.
+
+---
+
+## Usage
+
+### 1. Authenticate once and list reachable peers
 
 ```powershell
-# 1. Authenticate once and list reachable tailnet peers
 taildock -peers
+```
 
-# 2. Reverse-proxy a tailnet web/WebSocket app (HTTP or HTTPS) to localhost
+On first run, `taildock` prints a Tailscale login URL. Open it in your browser to add this userspace node to your tailnet (your login state persists in `%LOCALAPPDATA%\taildock` on Windows, or your OS user config directory elsewhere).
+
+### 2. Forward a tailnet web / WebSocket app to localhost
+
+```powershell
+# Plain HTTP tailnet service
 taildock -http 3774=http://friends-pc:3773
+
+# Tailscale HTTPS service (terminates TLS upstream, serves locally on localhost)
 taildock -http 3774=https://friends-pc.tailxxxx.ts.net
+```
 
-# 3. Forward raw TCP (SSH, RDP, databases)
+Then open `http://127.0.0.1:3774` in your browser or client app.
+
+### 3. Forward raw TCP services (SSH, RDP, databases)
+
+```powershell
 taildock -tcp 2222=100.x.y.z:22
+taildock -tcp 3390=workstation.tailxxxx.ts.net:3389
+```
 
-# 4. Run a local HTTP/HTTPS proxy onto your tailnet
+### 4. Run a local tailnet HTTP/HTTPS proxy
+
+```powershell
 taildock -proxy 127.0.0.1:1055
 ```
 
-Login state persists in `%LOCALAPPDATA%\taildock` on Windows (or your OS user config directory elsewhere). Remove the binary and that folder to uninstall cleanly—nothing is written to the registry, drivers, or system directories.
+<details>
+<summary>All CLI flags &amp; clean uninstall</summary>
 
-## What Works Without Admin vs. Full Tailscale
+| Flag | Default | Description |
+|---|---|---|
+| `-hostname` | `<host>-taildock` | Node name shown in your Tailscale admin console |
+| `-state-dir` | `%LOCALAPPDATA%\taildock` | Directory for persisted Tailscale node keys and state |
+| `-http` | *(none)* | Repeatable HTTP/HTTPS + WebSocket reverse proxy (`[localPort=]http(s)://host[:port]`) |
+| `-tcp` | *(none)* | Repeatable raw TCP forward (`localPort=host:port`) |
+| `-proxy` | `127.0.0.1:1055` *(when no other mode is set)* | Local HTTP/HTTPS CONNECT proxy address |
+| `-peers` | `false` | Print reachable tailnet peers after connecting |
+| `-rewrite-origin` | `true` | Rewrite `Origin` header on `-http` forwards to match upstream |
+| `-verbose` | `false` | Enable backend debug logs |
+
+**Uninstall cleanly:**
+```powershell
+Remove-Item "$HOME\.local\bin\taildock.exe"
+Remove-Item "$env:LOCALAPPDATA\taildock" -Recurse -Force
+```
+
+</details>
+
+---
+
+## Comparison
 
 | Capability | taildock | Official Tailscale app |
 |---|---|---|
-| Requires admin / UAC / root | No | Yes |
-| Encrypted WireGuard + direct UDP + DERP | Yes | Yes |
-| MagicDNS resolution for targets & proxy | Yes | Yes (system-wide) |
+| Requires admin / UAC / root | **No** | Yes (driver + system service) |
+| Encrypted WireGuard, direct UDP & DERP relays | Yes | Yes |
+| MagicDNS resolution | Yes (for forwards & proxy) | Yes (system-wide) |
 | Local HTTP/WebSocket & TCP port forwarding | Yes | Direct routing |
 | System-wide virtual NIC (`100.x.y.z` everywhere) | No | Yes |
-| Browser auto-routing for `*.ts.net` (per-user PAC) | Planned (Pass 4) | Built-in |
-| System tray + embedded localhost dashboard | Planned (Passes 3–4) | Built-in |
+| Automatic `*.ts.net` browser routing (per-user PAC) | Planned (Pass 4) | Built-in |
+| Embedded localhost dashboard & Windows system tray | Planned (Passes 3–4) | Built-in |
+| Single portable executable (~17 MB) | Yes | No |
 
-## Project Layout
+---
 
-- `cmd/taildock/`: CLI entry point
-- `scripts/`: cross-platform standard and slim (`ts_omit_*`) build scripts
-- `docs/ROADMAP.md`: numbered build passes and verification gates
-- `docs/DECISIONS.md`: architecture decision records (ADRs)
-- `AGENTS.md`: repository working brief and invariants
+## Roadmap
 
-## License
+Development is organized into numbered build passes in [docs/ROADMAP.md](docs/ROADMAP.md):
 
-MIT — see [LICENSE](LICENSE).
+- **Pass 0 (Done):** Repository scaffold, v0.1 baseline, slim modular build scripts, ADRs.
+- **Pass 1:** Core hardening & v0.1 audit fixes (loopback guard, redirect/cookie rewriting, state lockfile, pooled HTTP transport & timeouts, graceful shutdown, unit tests).
+- **Pass 2:** Dual SOCKS5+HTTP proxy mux, saved JSON profiles, cleaner first-run login + `-open`, direct-vs-DERP peer diagnostics & `-ping`, reverse `-expose`, and `-exit-node`.
+- **Pass 3:** Embedded localhost web dashboard (`//go:embed`) + live tunnel control API (no Electron).
+- **Pass 4:** Zero-CGo Windows system tray + optional crash-safe per-user PAC routing (`*.ts.net` and `100.64.0.0/10`).
+- **Pass 5:** Cross-platform CI, prebuilt GitHub Releases, and user guides.
+
+---
+
+## Disclaimer & License
+
+`taildock` is an independent, unofficial open-source project built on Tailscale's open-source `tsnet` library. It is not affiliated with, sponsored by, or endorsed by Tailscale Inc. "Tailscale" is a registered trademark of Tailscale Inc.
+
+Released under the [MIT License](LICENSE).
