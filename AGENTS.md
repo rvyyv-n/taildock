@@ -4,9 +4,14 @@ Tracked repository brief for **taildock** (`github.com/rvyyv-n/taildock`), a por
 
 ## Layout
 
-- `cmd/taildock/`: main CLI entry point (migrated v1 baseline; Passes 1+ introduce `internal/` packages).
+- `cmd/taildock/`: thin CLI entrypoint wiring flags, state locking, pre-bind validation, `tsnet`, and graceful shutdown.
+- `internal/config/`: CLI flag parsing, mapping parser, loopback normalization, duplicate/wildcard conflict checks, and fail-fast listener pre-binding.
+- `internal/lock/`: cross-platform exclusive state-dir lockfile (`LockFileEx` on Windows, `Flock` on Unix).
+- `internal/node/`: `tsnet.Server` setup, `Dialer` interface, telemetry defaults, opt-in `-private` relay-only mode (`envknob` + `hostinfo` scrubbing), pooled HTTP/1.1 transport, and peer extraction.
+- `internal/forward/`: HTTP/WebSocket reverse proxy (Host/Origin hardening, redirect/cookie rewriting), raw TCP forwarder, `Accept()` backoff, and connection tracking/teardown.
+- `internal/proxy/`: RFC 9110 HTTP/HTTPS `CONNECT` proxy with hop-by-hop header stripping, streaming flush, trailers, HTTP `101` upgrades, and self-loop/loopback target protection.
 - `scripts/build.ps1`, `scripts/build.sh`: reproducible standard and slim (`ts_omit_*`, `-s -w`) builds and optional user-scope install.
-- `docs/ROADMAP.md`: numbered build passes, acceptance criteria, and verification gates.
+- `docs/ROADMAP.md`: logical phases (Phases 0–5), numbered build passes (Passes 0–9), acceptance criteria, and verification gates.
 - `docs/DECISIONS.md`: architectural decision records (ADRs).
 - `t3.json`: workspace scripts for T3 Code.
 
@@ -26,7 +31,7 @@ go test ./...                         # run unit tests
 2. **Loopback by default:** Local proxy, forwarder, and dashboard listeners must bind `127.0.0.1` by default (including shorthand `:port`). Binding non-loopback interfaces must require an explicit address and emit a clear warning.
 3. **No surprise telemetry:** Slim/release builds omit `logtail` (`ts_omit_logtail`) so operational logs are not uploaded to external logging endpoints by default.
 4. **Single-binary, low-dependency discipline:** Prefer the Go standard library and packages already pulled by `tailscale.com` (e.g. `net/socks5`, `net/proxymux`, `//go:embed`) before adding external dependencies. Keep CGO disabled (`CGO_ENABLED=0`) for clean portable Windows builds.
-5. **Safe per-user PAC teardown (Pass 4+):** Any optional HKCU proxy/PAC feature must back up the prior user setting, restore it cleanly on exit, and recover stale `taildock` entries on next startup.
+5. **Safe per-user PAC teardown (Phase 4 / Pass 8+):** Any optional HKCU proxy/PAC feature must back up the prior user setting, restore it cleanly on exit, and recover stale `taildock` entries on next startup.
 6. **Trademark clarity:** Keep `taildock` clearly labeled as an independent, unofficial project built on `tsnet`, not affiliated with Tailscale Inc.
 
 ## Development Workflow

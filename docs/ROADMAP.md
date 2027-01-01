@@ -2,8 +2,8 @@
 
 ## Where things stand
 
-- **Current baseline:** v0.1 scaffolded in `cmd/taildock/main.go` (migrated as-is from the initial single-file prototype).
-- **Next up:** Pass 1 (Core Hardening, Audit Fixes & Package Architecture).
+- **Current baseline:** `v0.2` — **Phase 0 (Pass 0)** and **Phase 1 (Passes 1–2)** complete. The CLI is refactored into modular `internal/` packages with loopback/Host/Origin security hardening, opt-in `-private` relay-only mode, exclusive state-dir locking, pooled HTTP/1.1 transport, redirect/cookie rewriting, RFC 9110 proxy hygiene, graceful teardown, and unit tests.
+- **Next up:** **Phase 2 — Power-User Networking, Profiles & Diagnostics**, starting with **Pass 3** (Dual SOCKS5+HTTP Proxy Mux, Reverse Sharing & Exit Nodes).
 
 ### Binary Size Baseline & Budget
 
@@ -11,13 +11,29 @@ Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 
 | Build configuration | Size (MB) | Delta vs. baseline | Notes |
 |---|---:|---:|---|
-| Standard dev build | 31.49 | baseline | Debug symbols + unused Tailscale modules |
-| Stripped (`-ldflags="-s -w"`) | 21.88 | -30.5% | Same runtime behavior |
-| Slim (`-Slim`: stripped + `ts_omit_*` tags) | 17.20 | -45.4% | Drops webclient, AWS/Kube/BGP/Drive/SSH/Taildrop/TPM/logtail/Linux subsystems; keeps WireGuard, direct UDP NAT traversal, MagicDNS, GRO, system-proxy fallback, netmap cache, exit nodes |
+| Standard dev build (`v0.1`) | 31.49 | baseline | Debug symbols + unused Tailscale modules |
+| Stripped (`v0.1`, `-ldflags="-s -w"`) | 21.88 | -30.5% | Same runtime behavior |
+| Slim (`v0.1`, `-Slim`: stripped + `ts_omit_*` tags) | 17.20 | -45.4% | Drops webclient, AWS/Kube/BGP/Drive/SSH/Taildrop/TPM/logtail/Linux subsystems; keeps WireGuard, direct UDP NAT traversal, MagicDNS, GRO, system-proxy fallback, netmap cache, exit nodes |
+| Slim (`v0.2`, Phase 1 complete) | 17.32 | -45.0% | +0.12 MB vs. `v0.1` slim; within `< 18.0 MB` Phase 1 budget |
 
-**Size budget:** Slim Windows release binaries should stay **under 20 MB** through Passes 1–4 (including embedded dashboard assets and zero-CGo Windows tray).
+**Size budget:** Slim Windows release binaries must stay **under 20 MB** through Phase 4 / Pass 8 (including embedded dashboard assets and zero-CGo Windows tray).
 
-## Gates
+## Phases at a Glance
+
+Work is organized into six logical **Phases** (shippable milestones `v0.1` through `v1.0`), each broken into 1–2 focused **Build Passes** (Passes 0–9) so every pass has a single responsibility, clear package ownership, and independent tests.
+
+| Phase | Target | Passes | Status | Core Deliverable | Key Gates | Slim Budget |
+|---|---:|---|:---:|---|---|---:|
+| **Phase 0: Foundation & Baseline** | `v0.1` | Pass 0 | Completed | Repo scaffold, v0.1 prototype, slim build scripts, ADRs | Baseline build | ~17.2 MB |
+| **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Completed | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | 17.32 MB (< 18.0 MB) |
+| **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Pending | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, saved JSON profiles, clean login + `-open`, `-peers` & `-ping` | Slim-tag check (`ListenTLS`) | < 18.5 MB |
+| **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Pending | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | < 19.5 MB |
+| **Phase 4: Windows Desktop Companion & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Pending | Zero-CGo Windows system tray, single-instance handoff, optional `shell:startup`, crash-safe opt-in HKCU PAC | Registry/crash-recovery review + cross-compile | < 20.0 MB |
+| **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Pending | GitHub Actions CI + size gate, tag-driven multi-arch GitHub Releases with checksums, user guides & FAQ | Release & doc verification | < 20.0 MB |
+
+> **Scheduling note:** Phases execute linearly (`Phase 0 → 1 → 2 → 3 → 4 → 5`). Task `9.1` (GitHub Actions CI) has no dependency on Phases 2–4 and may optionally be pulled forward anytime after Pass 1.
+
+## Verification Gates
 
 Before marking any pass complete, all of the following must pass with zero warnings and zero skipped tests:
 
@@ -27,11 +43,17 @@ go test ./...
 .\scripts\build.ps1 -Slim
 ```
 
-(On platforms with CGO/race detector available, also run `go test -race ./...`.)
+- On platforms with CGO/race detector available, also run `go test -race ./...`.
+- Starting in **Phase 4** (OS-specific tray and PAC files), also verify cross-compilation for `GOOS=windows`, `GOOS=darwin`, and `GOOS=linux` (`CGO_ENABLED=0`).
+- Every pass must stay within its Phase slim binary size ceiling before being marked complete.
 
 ---
 
-### Pass 0: Repository Scaffold & v1 Baseline [Completed]
+## Phase 0: Foundation & Baseline [Completed] (`v0.1`)
+
+*Goal:* Establish a clean, buildable repository with reproducible slim builds, core architectural decisions, and the working v0.1 baseline CLI.
+
+### Pass 0: Repository Scaffold & v0.1 Baseline [Completed]
 
 | # | Task | Effort |
 |:---|:---|:---:|
@@ -40,91 +62,176 @@ go test ./...
 | 0.3 | Add `scripts/build.ps1` and `scripts/build.sh` with standard and `-Slim` (`ts_omit_*` + `-s -w`) build modes | S |
 | 0.4 | Write `README.md`, `AGENTS.md`, `t3.json`, `docs/DECISIONS.md`, and `docs/ROADMAP.md` | S |
 
-**Pass 0 means:** Clean, buildable baseline repository with reproducible ~17.2 MB slim builds and a documented roadmap.
+**Phase 0 exit:** Clean, buildable baseline repository with reproducible ~17.2 MB slim builds and documented ADRs.
 
 ---
 
-### Pass 1: Core Hardening, Audit Fixes & Package Architecture [Pending]
+## Phase 1: Core Architecture & Hardening [Completed] (`v0.2`)
 
-*Depends on: Pass 0.* Addresses every High, Medium, Low/Privacy, and Performance finding from the v0.1 audit and splits the prototype into testable `internal/` packages.
+*Depends on: Phase 0.*
+*Goal:* Resolve every High, Medium, Low/Privacy, and Performance finding from the v0.1 audit and split the single-file prototype into clean, testable `internal/` packages.
+*Size budget:* `< 18.0 MB` slim Windows binary (measured: `17.32 MB`).
+
+### Pass 1: Package Architecture, Config/Loopback Safety & State Lock [Completed]
+
+*Depends on: Pass 0.*
+*Package ownership:* `cmd/taildock/`, `internal/config/`, `internal/lock/`, `internal/node/` (plus clean interfaces for `internal/forward/` and `internal/proxy/`).
 
 | # | Task | Audit Priority | Effort |
 |:---|:---|:---:|:---:|
-| 1.1 | Refactor into `internal/config`, `internal/forward`, `internal/proxy`, `internal/node`, and `internal/lock` with clean interfaces | Foundation | M |
+| 1.1 | **Package architecture refactor:** split `cmd/taildock/main.go` into `internal/config`, `internal/forward`, `internal/proxy`, `internal/node`, and `internal/lock` with clean, testable interfaces | Foundation | M |
 | 1.2 | **Loopback safety:** normalize shorthand `:port` to `127.0.0.1:port` across `-http`, `-tcp`, and `-proxy` so Wi-Fi/LAN exposure cannot happen accidentally; print a loud warning on explicit non-loopback binds | High | S |
-| 1.3 | **Reverse proxy redirects & cookies:** add `ModifyResponse` on `-http` to rewrite same-origin `Location` headers back to the local listen address and strip mismatched `Set-Cookie` `Domain` attributes | High | M |
+| 1.3 | **Mapping parser & fail-fast validation:** fix `parseMapping` so URLs containing `=` in query strings don't mis-split without a local port prefix; validate all flags and pre-check/pre-bind local listeners *before* booting `tsnet` | Medium | S |
 | 1.4 | **Fix `-verbose` inversion:** wire `srv.Logf = log.Printf` when `-verbose` is set and leave `nil` otherwise | High | S |
-| 1.5 | **Exclusive state-dir lockfile (`internal/lock`):** prevent two instances from sharing one state directory and kicking each other off the Tailscale control server | Medium | S |
-| 1.6 | **Graceful shutdown & connection teardown:** track HTTP servers and active `-tcp` / `CONNECT` connections in a wait group, cancel/close them on `SIGINT`/`SIGTERM`, wait for shutdown before exiting, and add exponential backoff on transient `Accept()` errors | Medium / Low | M |
-| 1.7 | **Mapping parser & fail-fast validation:** fix `parseMapping` so URLs containing `=` in query strings don't mis-split without a local port prefix; validate all flags and pre-check/pre-bind local listeners *before* booting `tsnet` | Medium | S |
-| 1.8 | **Plain-HTTP proxy hygiene:** strip RFC 9110 hop-by-hop headers (including `Connection`-nominated headers) and handle HTTP `101` upgrade responses cleanly on the non-CONNECT branch of `-proxy` | Medium | S |
-| 1.9 | **HTTP transport pool & timeouts:** tune `http.Transport` (`MaxIdleConns: 100`, `MaxIdleConnsPerHost: 32`, `IdleConnTimeout: 90s`, `TLSHandshakeTimeout: 10s`, `ExpectContinueTimeout: 1s`) plus a 15s dial timeout on `-http` forwarding to eliminate parallel-request connection churn and hung requests to offline peers | Perf | S |
-| 1.10 | **Telemetry suppression across dev & slim builds:** keep `ts_omit_logtail` in slim builds and suppress `logtail` uploads in non-slim dev builds (default `TS_NO_LOGS_NO_SUPPORT` unless explicitly opted in), verifying no unwanted telemetry upload runs | Low / Privacy | S |
-| 1.11 | **Unit test suite:** tests for mapping parser, loopback guard, redirect & cookie rewriting, hop-by-hop header stripping, HTTP/TCP forwarders, shutdown cleanup, and state lockfile | Gate | M |
+| 1.5 | **Telemetry suppression across dev & slim builds:** keep `ts_omit_logtail` in slim builds and suppress `logtail` uploads in non-slim dev builds (default `TS_NO_LOGS_NO_SUPPORT` unless explicitly opted in), verifying no unwanted telemetry upload runs | Low / Privacy | S |
+| 1.6 | **Privacy / relay-only mode (`-private`):** opt-in mode that forces DERP-only relaying (`TS_DEBUG_ALWAYS_USE_DERP`), suppresses local LAN endpoints (`TS_DEBUG_OMIT_LOCAL_ADDRS`), disables router UPnP/NAT-PMP/PCP (`TS_DISABLE_PORTMAPPER`), and scrubs `Hostinfo` metadata (`hostinfo.RegisterHostinfoNewHook`: never leak OS hostname, OS build/version, device model, or package info; use a generic default node name when `-hostname` is omitted) so peers cannot see your public IP, LAN IPs, or machine fingerprint | Privacy | M |
+| 1.7 | **Exclusive state-dir lockfile (`internal/lock`):** prevent two instances from sharing one state directory and kicking each other off the Tailscale control server, with clean release on exit | Medium | S |
+| 1.8 | **Foundation unit tests:** cover mapping parser edge cases (query strings with `=`, invalid specs), loopback guard & warning paths, fail-fast pre-bind checks, verbose/telemetry defaults, `-private` knob/hostinfo scrubbing, and lockfile contention/release | Gate | S |
 
-**Pass 1 acceptance:** All v0.1 audit items resolved, `go vet ./...` and `go test ./...` green, slim binary stays < 18 MB, and parallel HTTP/WebSocket traffic (such as T3 Code) runs over pooled connections with clean Ctrl+C teardown.
+**Pass 1 acceptance:** Monolith split cleanly into `internal/` packages, CLI fails fast on bad flags/ports before `tsnet` boots, loopback binding, `-private` relay/hostinfo privacy mode, and state-dir locking are enforced by tests, and `go vet`/`go test`/`-Slim` pass.
 
----
+### Pass 2: Transport/Proxy Hardening, Graceful Teardown & Data-Plane Tests [Completed]
 
-### Pass 2: Dual SOCKS5+HTTP Mux, Saved Profiles & Diagnostics [Pending]
+*Depends on: Pass 1.*
+*Package ownership:* `internal/forward/`, `internal/proxy/`, `internal/node/`, `cmd/taildock/`.
 
-*Depends on: Pass 1.* Adds zero-dependency power features already available inside `tailscale.com`.
+> **Milestone review gate:** Perform an independent correctness, security, and concurrency review of the combined Phase 1 diff (loopback enforcement, proxy header/cookie handling, connection lifecycle, and teardown) before moving to Phase 2.
 
-| # | Task | Effort |
-|:---|:---|:---:|
-| 2.1 | **Combined SOCKS5 + HTTP proxy on one port:** multiplex `tailscale.com/net/proxymux` + `tailscale.com/net/socks5` on `-proxy` with optional username/password auth (works for browsers, curl, and SSH `ProxyCommand`) | M |
-| 2.2 | **Saved profiles & config file:** store named presets in `%LOCALAPPDATA%\taildock\config.json` (`-config`, `-profile <name>`, default profile auto-load, CLI flag overrides) | M |
-| 2.3 | **Cleaner first-run login & browser launch:** deduplicate `tsnet`'s repeated 5-second auth URL spam, print the login URL cleanly once, and add `-open` to launch it automatically in the default browser | S |
-| 2.4 | **Peer & latency diagnostics:** upgrade `-peers` to show direct UDP vs. DERP relay status, shared-from-another-tailnet badge, and OS; add `-ping <host>` using `LocalClient.Ping` | S |
-| 2.5 | **Reverse sharing (`-expose`):** expose local services onto your tailnet (`-expose [remotePort=]127.0.0.1:localPort`, optional TLS via `srv.ListenTLS`) with zero admin rights | M |
-| 2.6 | **Exit node support (`-exit-node <peer>`):** route outbound proxy traffic through a tailnet exit node via `LocalClient.EditPrefs` | S |
-| 2.7 | **Tests:** unit & local integration tests for SOCKS5/HTTP multiplexing, profile loading/merging, peer/ping formatting, and reverse listener setup | M |
+| # | Task | Audit Priority | Effort |
+|:---|:---|:---:|:---:|
+| 2.1 | **Reverse proxy redirects & cookies:** add `ModifyResponse` on `-http` to rewrite same-origin `Location` headers back to the local listen address and strip mismatched `Set-Cookie` `Domain` attributes | High | M |
+| 2.2 | **HTTP transport pool & timeouts:** tune `http.Transport` (`MaxIdleConns: 100`, `MaxIdleConnsPerHost: 32`, `IdleConnTimeout: 90s`, `TLSHandshakeTimeout: 10s`, `ExpectContinueTimeout: 1s`) plus a 15s dial timeout on `-http` forwarding to eliminate parallel-request connection churn and hung requests to offline peers | Perf | S |
+| 2.3 | **Plain-HTTP proxy hygiene:** strip RFC 9110 hop-by-hop headers (including `Connection`-nominated headers) and handle HTTP `101` upgrade responses cleanly on the non-CONNECT branch of `-proxy` | Medium | S |
+| 2.4 | **Graceful shutdown & connection teardown:** track HTTP servers and active `-tcp` / `CONNECT` connections in a wait group, cancel/close them on `SIGINT`/`SIGTERM`, wait for shutdown before exiting, and add exponential backoff on transient `Accept()` errors | Medium / Low | M |
+| 2.5 | **Data-plane unit tests:** cover redirect & cookie rewriting, pooled transport timeouts, RFC 9110 hop-by-hop header stripping & HTTP `101` upgrades, HTTP/TCP forwarders, `Accept()` backoff, and clean shutdown connection teardown | Gate | M |
 
-**Pass 2 acceptance:** Feature-complete zero-admin CLI supporting outbound HTTP/WS/TCP forwards, combined SOCKS5+HTTP proxy, reverse sharing, exit nodes, saved profiles, and direct-vs-DERP diagnostics.
+**Phase 1 exit:** Every v0.1 audit finding resolved, `go vet ./...` and `go test ./...` green, slim binary `< 18.0 MB`, and parallel HTTP/WebSocket traffic (such as T3 Code) runs over pooled connections with clean `Ctrl+C` teardown.
 
 ---
 
-### Pass 3: Embedded Local Dashboard & Live Control API [Pending] *(UI-heavy — design spec first)*
+## Phase 2: Power-User Networking, Profiles & Diagnostics [Pending] (`v0.3`)
+
+*Depends on: Phase 1.*
+*Goal:* Deliver a feature-complete zero-admin CLI by unlocking capabilities already inside `tailscale.com` (SOCKS5+HTTP mux, reverse sharing, exit nodes) alongside saved profiles, cleaner onboarding, and direct-vs-DERP diagnostics.
+*Size budget:* `< 18.5 MB` slim Windows binary.
+
+### Pass 3: Dual SOCKS5+HTTP Proxy Mux, Reverse Sharing & Exit Nodes [Pending]
 
 *Depends on: Pass 2.*
-
-> **Design gate:** Before implementing UI code, prepare reference screens, design tokens, layout states (onboarding/login, connected dashboard, active tunnels, peer list, error/offline), and responsive rules.
-
-| # | Task | Effort |
-|:---|:---|:---:|
-| 3.1 | Runtime tunnel manager (`internal/manager`): add, edit, start, stop, and persist `-http`, `-tcp`, `-expose`, and `-proxy` rules live without restarting `tsnet` | M |
-| 3.2 | Localhost-only JSON control API (`127.0.0.1:<ui-port>`) protected by `Host`/`Origin` checks and per-session token (CSRF and DNS-rebinding resistant) | M |
-| 3.3 | Lightweight embedded web UI (`//go:embed`, zero Electron/external runtime): login flow, peer browser with live direct/DERP latency, one-click tunnel creation, exit-node selector, live traffic/error log | L |
-| 3.4 | Verification: control API unit tests + browser visual QA in light/dark themes and narrow/desktop viewports | M |
-
-**Pass 3 acceptance:** Single portable binary serves a localhost dashboard for managing login, peers, and tunnels visually while preserving full headless CLI mode; slim binary stays under 20 MB.
-
----
-
-### Pass 4: Windows System Tray, Optional PAC Auto-Routing & Portable Lifecycle [Pending]
-
-*Depends on: Pass 3.*
+*Package ownership:* `internal/proxy/`, `internal/forward/`, `internal/node/`, `scripts/build.*` (verify build-tag compatibility).
 
 | # | Task | Effort |
 |:---|:---|:---:|
-| 4.1 | Zero-CGo Windows system tray icon (status indicator, open dashboard, quick toggle saved tunnels/proxy, quit) with clean fallback on headless runs (`-no-tray`) | M |
-| 4.2 | Optional per-user PAC auto-routing (`http://127.0.0.1:<port>/proxy.pac` + `HKCU\...\Internet Settings\AutoConfigURL`) routing `*.ts.net` and `100.64.0.0/10` through `taildock` while keeping all other traffic `DIRECT` | M |
-| 4.3 | Crash-safe PAC backup & restore: persist original `AutoConfigURL`, restore on graceful exit / `WM_ENDSESSION`, auto-recover stale `taildock` entries on next start, and detect Group Policy lockouts cleanly | M |
-| 4.4 | Optional user-scope autostart (`shell:startup` shortcut toggle, zero admin) and single-instance handoff (second launch opens/focuses dashboard) | S |
-| 4.5 | Tests for PAC script generation, backup/restore state machine, and single-instance handoff | S |
+| 3.1 | **Combined SOCKS5 + HTTP proxy on one port:** multiplex `tailscale.com/net/proxymux` + `tailscale.com/net/socks5` on `-proxy` with optional username/password auth (works for browsers, `curl`, and SSH `ProxyCommand`) | M |
+| 3.2 | **Reverse sharing (`-expose`):** expose local services onto your tailnet (`-expose [remotePort=]127.0.0.1:localPort`, optional TLS via `srv.ListenTLS`) with zero admin rights; verify slim-build tag compatibility (`ts_omit_acme` / `ts_omit_serve`) and binary size impact | M |
+| 3.3 | **Exit node support (`-exit-node <peer>`):** route outbound proxy traffic through a tailnet exit node via `LocalClient.EditPrefs`, with clear validation and reset behavior | S |
+| 3.4 | **Networking tests:** unit & local integration tests for SOCKS5+HTTP multiplexing (with and without auth), reverse `-expose` listener setup, and exit-node preference wiring | M |
 
-**Pass 4 acceptance:** Portable zero-admin Windows tray companion where browsers and Electron apps (including T3 Code) can optionally resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding, with verified clean proxy restoration on exit or crash.
+**Pass 3 acceptance:** Single `-proxy` port speaks both SOCKS5 and HTTP/CONNECT with optional auth, `-expose` shares local ports onto the tailnet (including verified TLS behavior in `-Slim` builds), and `-exit-node` routes outbound traffic cleanly.
+
+### Pass 4: Saved Profiles, Clean First-Run Login & Peer Diagnostics [Pending]
+
+*Depends on: Pass 3 (so saved profile schemas cover `-http`, `-tcp`, `-proxy` + auth, `-expose`, and `-exit-node` without schema churn).*
+*Package ownership:* `internal/config/`, `internal/node/`, `cmd/taildock/`.
+
+| # | Task | Effort |
+|:---|:---|:---:|
+| 4.1 | **Saved profiles & config file:** store named presets in `%LOCALAPPDATA%\taildock\config.json` (or OS user config dir) supporting `-config`, `-profile <name>`, default profile auto-load, custom `hostname`, `private` mode, and explicit CLI flag overrides | M |
+| 4.2 | **Cleaner first-run login & browser launch:** deduplicate `tsnet`'s repeated 5-second auth URL spam, print the login URL cleanly once, and add `-open` to launch it automatically in the default browser | S |
+| 4.3 | **Peer & latency diagnostics:** upgrade `-peers` to show direct UDP vs. DERP relay status, shared-from-another-tailnet badge, and OS; add `-ping <host>` using `LocalClient.Ping` | S |
+| 4.4 | **Config & diagnostics tests:** unit tests for profile loading, validation, and CLI-override merging, auth URL deduplication, and `-peers` / `-ping` formatting | S |
+
+**Phase 2 exit:** Feature-complete zero-admin CLI supporting outbound HTTP/WS/TCP forwards, combined SOCKS5+HTTP proxy, reverse sharing, exit nodes, saved profiles, clean first-run login, and direct-vs-DERP diagnostics within `< 18.5 MB`.
 
 ---
 
-### Pass 5: Cross-Platform Packaging, CI & Release Pipeline [Pending]
+## Phase 3: Live Control Plane & Embedded Local Dashboard [Pending] (`v0.4`)
+
+*Depends on: Phase 2.*
+*Goal:* Add live tunnel management without restarting `tsnet` and ship a lightweight embedded localhost web dashboard (`//go:embed`, zero Electron) while preserving full headless CLI mode.
+*Size budget:* `< 19.5 MB` slim Windows binary.
+
+### Pass 5: Runtime Tunnel Manager & Hardened Local Control API [Pending]
 
 *Depends on: Pass 4.*
+*Package ownership:* `internal/manager/`, `internal/api/`, `internal/config/`.
+
+> **Architecture & security gate:** Before coding, define concurrency invariants for live tunnel mutation and threat-model the localhost API (`Host`/`Origin` validation, per-session token auth, DNS-rebinding & CSRF defenses, bounded event ring buffer).
 
 | # | Task | Effort |
 |:---|:---|:---:|
-| 5.1 | GitHub Actions CI workflow (`go vet`, `go test`, slim cross-builds for Windows/macOS/Linux `amd64` + `arm64`, binary size budget check) | S |
-| 5.2 | Tag-driven GitHub Releases workflow attaching portable binaries, SHA-256 checksums, and build version metadata (`-ldflags -X`) | S |
-| 5.3 | Complete user documentation: quickstart, T3 Code / SSH / browser setup guides, corporate/SmartScreen FAQ, and troubleshooting | S |
+| 5.1 | **Runtime tunnel manager (`internal/manager`):** add, edit, start, stop, inspect status/counters, and persist `-http`, `-tcp`, `-expose`, and `-proxy` rules live without restarting `tsnet`, plus a bounded in-memory log/error ring buffer | M |
+| 5.2 | **Hardened localhost control API (`internal/api`):** serve JSON endpoints strictly on `127.0.0.1:<ui-port>` protected by `Host`/`Origin` checks and a per-session token (CSRF and DNS-rebinding resistant) covering node/auth status, peers/ping, exit-node selection, tunnel CRUD, and live logs | M |
+| 5.3 | **Manager & API tests:** concurrency tests for live tunnel lifecycle + config persistence, and security tests asserting rejection of invalid `Host`, cross-origin requests, and missing/invalid session tokens | M |
 
-**Pass 5 acceptance:** Public-ready open-source project with automated CI, reproducible cross-platform releases, and clear user documentation.
+**Pass 5 acceptance:** Tunnels and exit-node state can be managed live via a security-hardened localhost JSON API with zero `tsnet` restarts and full concurrency/security test coverage.
+
+### Pass 6: Embedded Localhost Web Dashboard [Pending] *(UI-heavy — design gate first)*
+
+*Depends on: Pass 5.*
+*Package ownership:* `internal/ui/` (`//go:embed` static assets), asset mounting in `internal/api/`.
+
+> **Design gate:** Before implementing UI code, prepare reference screens, design tokens, component rules, layout states (onboarding/login, connected dashboard, active tunnels, peer list, error/offline), and responsive rules.
+
+| # | Task | Effort |
+|:---|:---|:---:|
+| 6.1 | **Dashboard design spec:** define visual tokens, light/dark themes, component states (login, connected overview, active tunnels, peer browser with direct/DERP latency, exit-node selector, live log panel, error/offline banners), and narrow/desktop responsive rules | S |
+| 6.2 | **Lightweight embedded web UI (`//go:embed`, zero Electron/external runtime):** implement the localhost dashboard wired to the Pass 5 control API (login flow, peer browser with live direct/DERP latency & ping, one-click tunnel creation/edit/toggle, exit-node selector, live traffic/error log) | L |
+| 6.3 | **Visual QA & CLI regression check:** verify light/dark themes and narrow/desktop viewports in a real browser, confirm zero regressions to headless CLI mode, and confirm slim binary stays `< 19.5 MB` | M |
+
+**Phase 3 exit:** Single portable binary serves a polished, security-hardened localhost dashboard for managing login, peers, exit nodes, and tunnels visually while preserving full headless CLI operation.
+
+---
+
+## Phase 4: Windows Desktop Companion & Optional Per-User PAC [Pending] (`v0.5`)
+
+*Depends on: Phase 3.*
+*Goal:* Deliver a zero-admin Windows tray companion with optional crash-safe per-user PAC auto-routing so browsers and Electron apps (including T3 Code) can resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding.
+*Size budget:* `< 20.0 MB` slim Windows binary (hard ceiling).
+
+### Pass 7: Zero-CGo Windows System Tray & Portable Lifecycle [Pending]
+
+*Depends on: Pass 6.*
+*Package ownership:* `internal/tray/` (Windows build-tagged + non-Windows stub), `internal/lifecycle/`, `cmd/taildock/`.
+
+| # | Task | Effort |
+|:---|:---|:---:|
+| 7.1 | **Zero-CGo Windows system tray icon:** status indicator (disconnected / logging in / connected), open dashboard, quick toggle saved tunnels/proxy, quit, with clean fallback on headless runs (`-no-tray`) and non-Windows stub | M |
+| 7.2 | **User-scope autostart & single-instance handoff:** optional `shell:startup` shortcut toggle (zero admin) and single-instance handoff so a second launch opens/focuses the running dashboard instead of failing on the state lockfile | S |
+| 7.3 | **Lifecycle & cross-compile tests:** unit tests for single-instance handoff and autostart shortcut helpers, plus `CGO_ENABLED=0` cross-compile checks for Windows, macOS, and Linux | S |
+
+**Pass 7 acceptance:** Double-clicking `taildock.exe` runs cleanly in the Windows system tray with single-instance focus handoff and optional `shell:startup` autostart, `-no-tray` preserves headless mode, and macOS/Linux builds remain green.
+
+### Pass 8: Crash-Safe Per-User PAC Auto-Routing [Pending]
+
+*Depends on: Pass 7 (tray/dashboard toggle and `WM_ENDSESSION` shutdown hook).*
+*Package ownership:* `internal/pac/`, wiring in `internal/api/`, `internal/tray/`, and `cmd/taildock/`.
+
+> **Safety & architecture gate:** Must uphold Non-Negotiable Invariant #5 — strictly opt-in, per-user `HKCU` only (zero admin), mandatory backup/restore on exit and logoff/shutdown, stale-entry recovery on next startup, and clean Group Policy lockout detection. Independent pre-PR safety review required.
+
+| # | Task | Effort |
+|:---|:---|:---:|
+| 8.1 | **Local PAC endpoint & script generator:** serve `http://127.0.0.1:<port>/proxy.pac` routing `*.ts.net` and `100.64.0.0/10` through `taildock`'s local proxy while keeping all other traffic `DIRECT` | M |
+| 8.2 | **Opt-in HKCU registration & crash-safe backup/restore:** register `AutoConfigURL` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`, persist prior user setting, restore on graceful exit / `WM_ENDSESSION`, auto-recover stale `taildock` entries on next start, and detect Group Policy lockouts cleanly | M |
+| 8.3 | **PAC & state-machine tests:** unit tests for PAC script generation/matching and the backup/restore state machine (fresh enable, disable, crash + stale startup recovery, existing user PAC preservation, GPO read-only lockout), plus `< 20.0 MB` slim binary verification | S |
+
+**Phase 4 exit:** Portable zero-admin Windows tray companion where browsers and Electron apps (including T3 Code) can optionally resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding, with verified clean proxy restoration on exit or crash and slim binary `< 20.0 MB`.
+
+---
+
+## Phase 5: Cross-Platform CI, Releases & User Documentation [Pending] (`v1.0`)
+
+*Depends on: Phase 4 (task `9.1` may optionally be pulled forward anytime after Pass 1).*
+*Goal:* Ship a public-ready open-source `v1.0` with automated CI, reproducible multi-platform GitHub Releases, and complete user documentation.
+
+### Pass 9: CI, Tag-Driven GitHub Releases & Documentation [Pending]
+
+*Package ownership:* `.github/workflows/`, `scripts/`, `README.md`, `docs/`.
+
+| # | Task | Effort |
+|:---|:---|:---:|
+| 9.1 | **GitHub Actions CI workflow:** run `go vet ./...`, `go test ./...` (with `-race` where supported), slim cross-builds for Windows/macOS/Linux `amd64` + `arm64`, and an automated `< 20 MB` Windows slim binary size budget check | S |
+| 9.2 | **Tag-driven GitHub Releases workflow:** attach portable binaries, SHA-256 checksums, and build version metadata (`-ldflags -X` + `-version` flag) | S |
+| 9.3 | **Complete user documentation:** quickstart, T3 Code / SSH / browser setup guides, corporate/SmartScreen FAQ, PAC & privacy notes, and troubleshooting | S |
+
+**Phase 5 exit:** Public-ready open-source release with automated CI, reproducible cross-platform binaries, verified checksums, and clear user documentation.
