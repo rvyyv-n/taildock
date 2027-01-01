@@ -42,7 +42,7 @@ The official Tailscale Windows client requires administrator privileges to insta
 **taildock** embeds Tailscale's open-source [`tsnet`](https://pkg.go.dev/tailscale.com/tsnet) userspace networking stack (WireGuard encryption, NAT traversal, DERP relay fallback, and MagicDNS) inside a single portable Go executable. Run it as a standard user to bridge tailnet web apps, WebSockets, SSH, RDP, and proxies onto `localhost`—with zero system footprint.
 
 > [!NOTE]
-> **Early baseline (v0.1):** The core userspace CLI works today (HTTP/WebSocket reverse proxy, raw TCP forwarder, HTTP/CONNECT proxy, peer listing). Core hardening, combined SOCKS5+HTTP proxying, saved profiles, an embedded dashboard, and a Windows system tray with optional per-user PAC routing are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Current baseline (v0.2 — Phase 1 complete):** The hardened userspace CLI is modularized under `internal/` with loopback/Host/Origin security guards, exclusive state-dir locking, opt-in `-private` relay-only privacy mode, pooled HTTP/1.1 transport with redirect/cookie rewriting, RFC 9110 proxy hygiene with streaming/101 upgrade support, and graceful teardown. Combined SOCKS5+HTTP proxying, reverse sharing, saved profiles, an embedded dashboard, and a Windows system tray with optional per-user PAC routing are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Highlights
 
@@ -53,26 +53,26 @@ The official Tailscale Windows client requires administrator privileges to insta
       No MSI installer, no Wintun driver, no Windows service, and no registry edits. Delete the binary and state folder to remove it completely.
     </td>
     <td width="33%" valign="top">
-      <strong>Real Tailscale transport</strong><br />
-      Full WireGuard end-to-end encryption, direct UDP hole-punching, automatic DERP relay fallback, and MagicDNS host resolution.
+      <strong>Real Tailscale transport + privacy mode</strong><br />
+      Full WireGuard end-to-end encryption, direct UDP hole-punching, DERP relay fallback, MagicDNS, and opt-in <code>-private</code> relay-only mode to hide public/LAN IPs and host metadata from peers.
     </td>
     <td width="33%" valign="top">
       <strong>Web &amp; WebSocket ready</strong><br />
-      Reverse-proxy HTTP or Tailscale HTTPS apps (including streaming responses and WebSockets) straight to a clean <code>127.0.0.1</code> port.
+      Reverse-proxy HTTP or Tailscale HTTPS apps (including streaming responses and WebSockets) to a hardened <code>127.0.0.1</code> port with redirect/cookie rewriting and DNS-rebinding/CSWSH protection.
     </td>
   </tr>
   <tr>
     <td width="33%" valign="top">
       <strong>Raw TCP forwarding</strong><br />
-      Tunnel SSH, RDP, databases, or any TCP service from a tailnet IP or MagicDNS name to localhost in one flag.
+      Tunnel SSH, RDP, databases, or any TCP service from a tailnet IP or MagicDNS name to localhost in one flag with graceful shutdown teardown.
     </td>
     <td width="33%" valign="top">
       <strong>Built-in tailnet proxy</strong><br />
-      Spin up a local HTTP/HTTPS proxy onto your tailnet for browsers, curl, or CLI tools—with combined SOCKS5+HTTP multiplexing planned next.
+      Spin up an RFC 9110-clean local HTTP/HTTPS CONNECT proxy onto your tailnet for browsers, curl, or CLI tools—with combined SOCKS5+HTTP multiplexing planned next.
     </td>
     <td width="33%" valign="top">
       <strong>Slim &amp; telemetry-free builds</strong><br />
-      Modular <code>ts_omit_*</code> builds trim the single binary from 31.5 MB down to ~17.2 MB and strip background <code>logtail</code> uploads.
+      Modular <code>ts_omit_*</code> builds trim the single binary from 31.5 MB down to ~17.3 MB and strip background <code>logtail</code> uploads.
     </td>
   </tr>
 </table>
@@ -99,7 +99,7 @@ cd taildock
 ./scripts/build.sh --slim --install
 ```
 
-The `-Slim` / `--slim` build compiles a stripped `CGO_ENABLED=0` binary (~17.2 MB on Windows `amd64`) into `$HOME/.local/bin` with unused Tailscale subsystems and `logtail` telemetry omitted. Omit `-Install` / `--install` to output into `dist/` instead.
+The `-Slim` / `--slim` build compiles a stripped `CGO_ENABLED=0` binary (~17.3 MB on Windows `amd64`) into `$HOME/.local/bin` with unused Tailscale subsystems and `logtail` telemetry omitted. Omit `-Install` / `--install` to output into `dist/` instead.
 
 ---
 
@@ -138,18 +138,32 @@ taildock -tcp 3390=workstation.tailxxxx.ts.net:3389
 taildock -proxy 127.0.0.1:1055
 ```
 
+### 5. Optional privacy / relay-only mode (`-private`)
+
+When connecting to shared or third-party tailnet peers and you do not want peers to observe your public IP, local LAN IPs, real computer name, or machine fingerprint:
+
+```powershell
+# Forces DERP-only relaying, omits LAN endpoints, disables UPnP/NAT-PMP,
+# scrubs host metadata, and defaults the node name to "taildock"
+taildock -private -http 3774=https://shared-app.tailxxxx.ts.net
+
+# Override the generic node name explicitly if desired
+taildock -private -hostname my-bridge -peers
+```
+
 <details>
 <summary>All CLI flags &amp; clean uninstall</summary>
 
 | Flag | Default | Description |
 |---|---|---|
-| `-hostname` | `<host>-taildock` | Node name shown in your Tailscale admin console |
-| `-state-dir` | `%LOCALAPPDATA%\taildock` | Directory for persisted Tailscale node keys and state |
+| `-hostname` | `<host>-taildock` *(or `taildock` with `-private`)* | Node name shown in your Tailscale admin console |
+| `-state-dir` | `%LOCALAPPDATA%\taildock` | Directory for persisted Tailscale node keys and state (protected by an exclusive lockfile) |
 | `-http` | *(none)* | Repeatable HTTP/HTTPS + WebSocket reverse proxy (`[localPort=]http(s)://host[:port]`) |
 | `-tcp` | *(none)* | Repeatable raw TCP forward (`localPort=host:port`) |
 | `-proxy` | `127.0.0.1:1055` *(when no other mode is set)* | Local HTTP/HTTPS CONNECT proxy address |
 | `-peers` | `false` | Print reachable tailnet peers after connecting |
-| `-rewrite-origin` | `true` | Rewrite `Origin` header on `-http` forwards to match upstream |
+| `-rewrite-origin` | `true` | Rewrite local same-origin `Origin` header on `-http` forwards to match upstream |
+| `-private` | `false` | Opt-in privacy / relay-only mode (DERP-only, omit LAN IPs, disable portmapper, scrub host metadata) |
 | `-verbose` | `false` | Enable backend debug logs |
 
 **Uninstall cleanly:**
@@ -182,7 +196,7 @@ Remove-Item "$env:LOCALAPPDATA\taildock" -Recurse -Force
 Development is organized into six logical phases (Passes 0–9) in [docs/ROADMAP.md](docs/ROADMAP.md):
 
 - **Phase 0 — Foundation & Baseline (`v0.1`, Done — Pass 0):** Repository scaffold, v0.1 baseline, slim modular build scripts, ADRs.
-- **Phase 1 — Core Architecture & Hardening (`v0.2`, Passes 1–2):** Modular `internal/` packages, loopback guard, fail-fast pre-bind validation, state lockfile, redirect/cookie rewriting, pooled HTTP transport & timeouts, RFC 9110 proxy hygiene, graceful shutdown, and unit tests.
+- **Phase 1 — Core Architecture & Hardening (`v0.2`, Done — Passes 1–2):** Modular `internal/` packages, loopback/Host/Origin security guards, fail-fast pre-bind validation, opt-in `-private` relay-only mode, state lockfile, redirect/cookie rewriting, pooled HTTP transport & timeouts, RFC 9110 proxy hygiene, graceful shutdown, and unit tests.
 - **Phase 2 — Power-User Networking, Profiles & Diagnostics (`v0.3`, Passes 3–4):** Dual SOCKS5+HTTP proxy mux, reverse `-expose`, `-exit-node`, saved JSON profiles, cleaner first-run login + `-open`, and direct-vs-DERP `-peers` & `-ping`.
 - **Phase 3 — Live Control Plane & Embedded Dashboard (`v0.4`, Passes 5–6):** Live runtime tunnel manager, CSRF/DNS-rebinding-hardened localhost JSON API, and embedded web dashboard (`//go:embed`, no Electron).
 - **Phase 4 — Windows Desktop Companion & Optional PAC (`v0.5`, Passes 7–8):** Zero-CGo Windows system tray, single-instance handoff, optional `shell:startup` autostart, and crash-safe per-user HKCU PAC routing (`*.ts.net` and `100.64.0.0/10`).

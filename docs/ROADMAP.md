@@ -2,8 +2,8 @@
 
 ## Where things stand
 
-- **Current baseline:** `v0.1` scaffolded in `cmd/taildock/main.go` (migrated as-is from the initial single-file prototype — **Phase 0 / Pass 0 complete**).
-- **Next up:** **Phase 1 — Core Architecture & Hardening**, starting with **Pass 1** (Package Architecture, Config/Loopback Safety & State Lock).
+- **Current baseline:** `v0.2` — **Phase 0 (Pass 0)** and **Phase 1 (Passes 1–2)** complete. The CLI is refactored into modular `internal/` packages with loopback/Host/Origin security hardening, opt-in `-private` relay-only mode, exclusive state-dir locking, pooled HTTP/1.1 transport, redirect/cookie rewriting, RFC 9110 proxy hygiene, graceful teardown, and unit tests.
+- **Next up:** **Phase 2 — Power-User Networking, Profiles & Diagnostics**, starting with **Pass 3** (Dual SOCKS5+HTTP Proxy Mux, Reverse Sharing & Exit Nodes).
 
 ### Binary Size Baseline & Budget
 
@@ -11,9 +11,10 @@ Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 
 | Build configuration | Size (MB) | Delta vs. baseline | Notes |
 |---|---:|---:|---|
-| Standard dev build | 31.49 | baseline | Debug symbols + unused Tailscale modules |
-| Stripped (`-ldflags="-s -w"`) | 21.88 | -30.5% | Same runtime behavior |
-| Slim (`-Slim`: stripped + `ts_omit_*` tags) | 17.20 | -45.4% | Drops webclient, AWS/Kube/BGP/Drive/SSH/Taildrop/TPM/logtail/Linux subsystems; keeps WireGuard, direct UDP NAT traversal, MagicDNS, GRO, system-proxy fallback, netmap cache, exit nodes |
+| Standard dev build (`v0.1`) | 31.49 | baseline | Debug symbols + unused Tailscale modules |
+| Stripped (`v0.1`, `-ldflags="-s -w"`) | 21.88 | -30.5% | Same runtime behavior |
+| Slim (`v0.1`, `-Slim`: stripped + `ts_omit_*` tags) | 17.20 | -45.4% | Drops webclient, AWS/Kube/BGP/Drive/SSH/Taildrop/TPM/logtail/Linux subsystems; keeps WireGuard, direct UDP NAT traversal, MagicDNS, GRO, system-proxy fallback, netmap cache, exit nodes |
+| Slim (`v0.2`, Phase 1 complete) | 17.32 | -45.0% | +0.12 MB vs. `v0.1` slim; within `< 18.0 MB` Phase 1 budget |
 
 **Size budget:** Slim Windows release binaries must stay **under 20 MB** through Phase 4 / Pass 8 (including embedded dashboard assets and zero-CGo Windows tray).
 
@@ -24,7 +25,7 @@ Work is organized into six logical **Phases** (shippable milestones `v0.1` throu
 | Phase | Target | Passes | Status | Core Deliverable | Key Gates | Slim Budget |
 |---|---:|---|:---:|---|---|---:|
 | **Phase 0: Foundation & Baseline** | `v0.1` | Pass 0 | Completed | Repo scaffold, v0.1 prototype, slim build scripts, ADRs | Baseline build | ~17.2 MB |
-| **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Pending | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | < 18.0 MB |
+| **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Completed | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | 17.32 MB (< 18.0 MB) |
 | **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Pending | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, saved JSON profiles, clean login + `-open`, `-peers` & `-ping` | Slim-tag check (`ListenTLS`) | < 18.5 MB |
 | **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Pending | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | < 19.5 MB |
 | **Phase 4: Windows Desktop Companion & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Pending | Zero-CGo Windows system tray, single-instance handoff, optional `shell:startup`, crash-safe opt-in HKCU PAC | Registry/crash-recovery review + cross-compile | < 20.0 MB |
@@ -65,13 +66,13 @@ go test ./...
 
 ---
 
-## Phase 1: Core Architecture & Hardening [Pending] (`v0.2`)
+## Phase 1: Core Architecture & Hardening [Completed] (`v0.2`)
 
 *Depends on: Phase 0.*
 *Goal:* Resolve every High, Medium, Low/Privacy, and Performance finding from the v0.1 audit and split the single-file prototype into clean, testable `internal/` packages.
-*Size budget:* `< 18.0 MB` slim Windows binary.
+*Size budget:* `< 18.0 MB` slim Windows binary (measured: `17.32 MB`).
 
-### Pass 1: Package Architecture, Config/Loopback Safety & State Lock [Pending]
+### Pass 1: Package Architecture, Config/Loopback Safety & State Lock [Completed]
 
 *Depends on: Pass 0.*
 *Package ownership:* `cmd/taildock/`, `internal/config/`, `internal/lock/`, `internal/node/` (plus clean interfaces for `internal/forward/` and `internal/proxy/`).
@@ -89,7 +90,7 @@ go test ./...
 
 **Pass 1 acceptance:** Monolith split cleanly into `internal/` packages, CLI fails fast on bad flags/ports before `tsnet` boots, loopback binding, `-private` relay/hostinfo privacy mode, and state-dir locking are enforced by tests, and `go vet`/`go test`/`-Slim` pass.
 
-### Pass 2: Transport/Proxy Hardening, Graceful Teardown & Data-Plane Tests [Pending]
+### Pass 2: Transport/Proxy Hardening, Graceful Teardown & Data-Plane Tests [Completed]
 
 *Depends on: Pass 1.*
 *Package ownership:* `internal/forward/`, `internal/proxy/`, `internal/node/`, `cmd/taildock/`.
