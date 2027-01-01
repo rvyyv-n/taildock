@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"tailscale.com/envknob"
+	"tailscale.com/feature/buildfeatures"
 	"tailscale.com/hostinfo"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
@@ -62,10 +63,39 @@ var (
 
 // ApplyTelemetryDefaults disables background logtail uploads in non-slim dev
 // builds unless the user explicitly configured TS_NO_LOGS_NO_SUPPORT.
+// In slim builds (ts_omit_logtail), logtail is omitted at compile time, so we
+// avoid setting TS_NO_LOGS_NO_SUPPORT because tailnets with DataPlaneAuditLogs
+// will stop nodes that report NoLogsNoSupport.
 func ApplyTelemetryDefaults() {
-	if _, ok := os.LookupEnv("TS_NO_LOGS_NO_SUPPORT"); !ok {
+	applyTelemetryDefaults(buildfeatures.HasLogTail)
+}
+
+func applyTelemetryDefaults(hasLogTail bool) {
+	if !hasLogTail {
+		return
+	}
+	if val, ok := os.LookupEnv("TS_NO_LOGS_NO_SUPPORT"); !ok || strings.TrimSpace(val) == "" {
 		envknob.SetNoLogsNoSupport()
 	}
+}
+
+// DataPlaneLogWarning inspects status for the Tailscale health/stopped condition
+// triggered when a tailnet requires DataPlaneAuditLogs while TS_NO_LOGS_NO_SUPPORT
+// is enabled, returning a user-actionable warning message if detected.
+func DataPlaneLogWarning(status *ipnstate.Status) string {
+	if status == nil {
+		return ""
+	}
+	for _, h := range status.Health {
+		lower := strings.ToLower(h)
+		if strings.Contains(lower, "requires logging to be enabled") || strings.Contains(lower, "no-logs-no-support") {
+			return "WARNING: tailnet requires network flow logging to be enabled, so the node was stopped. Re-run with TS_NO_LOGS_NO_SUPPORT=false (or use a slim build)."
+		}
+	}
+	if strings.EqualFold(status.BackendState, "Stopped") && envknob.NoLogsNoSupport() {
+		return "WARNING: tailnet node entered Stopped state while TS_NO_LOGS_NO_SUPPORT=true. If your tailnet requires flow logging, re-run with TS_NO_LOGS_NO_SUPPORT=false."
+	}
+	return ""
 }
 
 // ApplyPrivacyMode configures Tailscale envknobs and a hostinfo scrubber hook
@@ -99,8 +129,9 @@ func ApplyPrivacyMode(enabled bool, hostname string) {
 	envknob.Setenv("TS_DISABLE_PORTMAPPER", "true")
 }
 
-// ScrubHostinfo strips identifying OS, hardware, and build metadata from hi and
-// replaces Hostname so os.Hostname() is never leaked in private mode.
+// ScrubHostinfo strips identifying OS, hardware, hosting environment, and build
+// metadata from hi and replaces Hostname so os.Hostname() is never leaked in
+// private mode.
 func ScrubHostinfo(hi *tailcfg.Hostinfo, hostname string) {
 	if hi == nil {
 		return
@@ -114,7 +145,12 @@ func ScrubHostinfo(hi *tailcfg.Hostinfo, hostname string) {
 	hi.Machine = ""
 	hi.Package = ""
 	hi.GoVersion = ""
+	hi.GoArchVar = ""
 	hi.Desktop = ""
+	hi.Cloud = ""
+	hi.Env = ""
+	hi.Container = ""
+	hi.App = ""
 }
 
 // NewServer constructs a configured *tsnet.Server without starting it.

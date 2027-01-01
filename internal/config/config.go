@@ -243,16 +243,31 @@ func parseFlagsWithEnv(
 	}
 
 	seenAddrs := make(map[string]string)
+	seenPortsByFamily := make(map[string]string) // key: "v4:<port>" or "v6:<port>" -> kind
+	seenWildcardPort := make(map[string]string)  // key: "v4:<port>" or "v6:<port>" -> kind
 	registerAddr := func(kind, addr string) error {
-		_, port, err := net.SplitHostPort(addr)
+		host, port, err := net.SplitHostPort(addr)
 		if err == nil && port == "0" {
 			return nil
 		}
-		key := strings.ToLower(addr)
+		key := canonicalListenKey(host, port)
 		if prev, exists := seenAddrs[key]; exists {
 			return fmt.Errorf("duplicate listen address %s (already used by %s)", addr, prev)
 		}
+		family := addrFamily(host)
+		famPort := family + ":" + port
+		if isWildcardHost(host) {
+			if prev, exists := seenPortsByFamily[famPort]; exists {
+				return fmt.Errorf("listen address %s conflicts with %s on port %s", addr, prev, port)
+			}
+			seenWildcardPort[famPort] = kind
+		} else {
+			if prev, exists := seenWildcardPort[famPort]; exists {
+				return fmt.Errorf("listen address %s conflicts with wildcard %s listener on port %s", addr, prev, port)
+			}
+		}
 		seenAddrs[key] = kind
+		seenPortsByFamily[famPort] = kind
 		return nil
 	}
 
@@ -316,25 +331,49 @@ func NormalizeListenAddr(raw string) (addr string, nonLoopback bool, err error) 
 	}
 
 	if !strings.Contains(s, ":") {
-		if err := validatePort(s, true); err != nil {
+		portNorm, err := normalizePort(s, true)
+		if err != nil {
 			return "", false, fmt.Errorf("invalid listen address %q: %w", raw, err)
 		}
-		return "127.0.0.1:" + s, false, nil
+		return "127.0.0.1:" + portNorm, false, nil
 	}
 
 	host, portStr, err := net.SplitHostPort(s)
 	if err != nil {
 		return "", false, fmt.Errorf("invalid listen address %q: %w", raw, err)
 	}
-	if err := validatePort(portStr, true); err != nil {
+	portNorm, err := normalizePort(portStr, true)
+	if err != nil {
 		return "", false, fmt.Errorf("invalid listen address %q: %w", raw, err)
 	}
 
 	if host == "" {
-		return "127.0.0.1:" + portStr, false, nil
+		return "127.0.0.1:" + portNorm, false, nil
 	}
 
-	return net.JoinHostPort(host, portStr), !isLoopbackHost(host), nil
+	return net.JoinHostPort(host, portNorm), !isLoopbackHost(host), nil
+}
+
+func canonicalListenKey(host, port string) string {
+	if strings.EqualFold(host, "localhost") {
+		return "127.0.0.1:" + port
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return net.JoinHostPort(ip.Unmap().String(), port)
+	}
+	return strings.ToLower(net.JoinHostPort(host, port))
+}
+
+func isWildcardHost(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsUnspecified()
+}
+
+func addrFamily(host string) string {
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() && !ip.Is4In6() {
+		return "v6"
+	}
+	return "v4"
 }
 
 func isLoopbackHost(host string) bool {
@@ -346,6 +385,14 @@ func isLoopbackHost(host string) bool {
 		return false
 	}
 	return ip.Unmap().IsLoopback()
+}
+
+func normalizePort(portStr string, allowZero bool) (string, error) {
+	if err := validatePort(portStr, allowZero); err != nil {
+		return "", err
+	}
+	p, _ := strconv.Atoi(portStr)
+	return strconv.Itoa(p), nil
 }
 
 func validatePort(portStr string, allowZero bool) error {
@@ -482,6 +529,11 @@ func PreBind(cfg *Config, listenFn func(network, address string) (net.Listener, 
 			bound.CloseAll()
 			return nil, fmt.Errorf("pre-bind -http %s: %w", fwd.ListenAddr, err)
 		}
+		if err := verifyLoopbackBind(ln, fwd.NonLoopback, "-http", fwd.ListenAddr); err != nil {
+			_ = ln.Close()
+			bound.CloseAll()
+			return nil, err
+		}
 		bound.HTTP = append(bound.HTTP, ln)
 	}
 
@@ -490,6 +542,11 @@ func PreBind(cfg *Config, listenFn func(network, address string) (net.Listener, 
 		if err != nil {
 			bound.CloseAll()
 			return nil, fmt.Errorf("pre-bind -tcp %s: %w", fwd.ListenAddr, err)
+		}
+		if err := verifyLoopbackBind(ln, fwd.NonLoopback, "-tcp", fwd.ListenAddr); err != nil {
+			_ = ln.Close()
+			bound.CloseAll()
+			return nil, err
 		}
 		bound.TCP = append(bound.TCP, ln)
 	}
@@ -500,8 +557,27 @@ func PreBind(cfg *Config, listenFn func(network, address string) (net.Listener, 
 			bound.CloseAll()
 			return nil, fmt.Errorf("pre-bind -proxy %s: %w", cfg.ProxyAddr, err)
 		}
+		if err := verifyLoopbackBind(ln, cfg.ProxyNonLoopback, "-proxy", cfg.ProxyAddr); err != nil {
+			_ = ln.Close()
+			bound.CloseAll()
+			return nil, err
+		}
 		bound.Proxy = ln
 	}
 
 	return bound, nil
+}
+
+func verifyLoopbackBind(ln net.Listener, allowNonLoopback bool, kind, configuredAddr string) error {
+	if allowNonLoopback || ln == nil {
+		return nil
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr.IP == nil {
+		return nil
+	}
+	if !tcpAddr.IP.IsLoopback() {
+		return fmt.Errorf("pre-bind %s %s resolved to non-loopback address %s; specify an explicit IP if non-loopback binding is intended", kind, configuredAddr, tcpAddr.String())
+	}
+	return nil
 }

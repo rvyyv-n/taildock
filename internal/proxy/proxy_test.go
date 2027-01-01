@@ -99,10 +99,11 @@ func TestPlainHTTPProxyStripsHopByHopHeaders(t *testing.T) {
 	defer tr.CloseIdleConnections()
 
 	Serve(ctx, &wg, ln, Options{
-		ListenAddr: ln.Addr().String(),
-		Dialer:     dialer,
-		Transport:  tr,
-		Logf:       func(string, ...any) {},
+		ListenAddr:           ln.Addr().String(),
+		Dialer:               dialer,
+		Transport:            tr,
+		AllowLoopbackTargets: true,
+		Logf:                 func(string, ...any) {},
 	})
 	defer func() {
 		cancel()
@@ -195,10 +196,11 @@ func TestPlainHTTPProxyUpgrade101(t *testing.T) {
 	defer tr.CloseIdleConnections()
 
 	Serve(ctx, &wg, proxyLn, Options{
-		ListenAddr: proxyLn.Addr().String(),
-		Dialer:     dialer,
-		Transport:  tr,
-		Logf:       func(string, ...any) {},
+		ListenAddr:           proxyLn.Addr().String(),
+		Dialer:               dialer,
+		Transport:            tr,
+		AllowLoopbackTargets: true,
+		Logf:                 func(string, ...any) {},
 	})
 
 	clientConn, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
@@ -296,10 +298,11 @@ func TestConnectTunnelAndShutdownTeardown(t *testing.T) {
 	defer tr.CloseIdleConnections()
 
 	Serve(ctx, &wg, proxyLn, Options{
-		ListenAddr: proxyLn.Addr().String(),
-		Dialer:     dialer,
-		Transport:  tr,
-		Logf:       func(string, ...any) {},
+		ListenAddr:           proxyLn.Addr().String(),
+		Dialer:               dialer,
+		Transport:            tr,
+		AllowLoopbackTargets: true,
+		Logf:                 func(string, ...any) {},
 	})
 
 	conn, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
@@ -347,5 +350,135 @@ func TestConnectTunnelAndShutdownTeardown(t *testing.T) {
 	one := make([]byte, 1)
 	if _, err := conn.Read(one); err == nil {
 		t.Fatalf("expected CONNECT client conn to close after shutdown")
+	}
+}
+
+func TestPlainHTTPProxyStreamsImmediatelyAndForwardsTrailers(t *testing.T) {
+	releaseSecondChunk := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Trailer", "X-Stream-Digest")
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		_, _ = w.Write([]byte("data: first\n\n"))
+		_ = rc.Flush()
+		<-releaseSecondChunk
+		_, _ = w.Write([]byte("data: second\n\n"))
+		w.Header().Set("X-Stream-Digest", "sha256-ok")
+	}))
+	defer upstream.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	dialer := node.DialFunc((&net.Dialer{}).DialContext)
+	tr := node.NewHTTPTransport(dialer)
+	defer tr.CloseIdleConnections()
+
+	Serve(ctx, &wg, ln, Options{
+		ListenAddr:           ln.Addr().String(),
+		Dialer:               dialer,
+		Transport:            tr,
+		AllowLoopbackTargets: true,
+		Logf:                 func(string, ...any) {},
+	})
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	proxyURL, _ := url.Parse("http://" + ln.Addr().String())
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+	}
+
+	resp, err := client.Get(upstream.URL + "/events")
+	if err != nil {
+		t.Fatalf("GET stream failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	br := bufio.NewReader(resp.Body)
+	firstLineCh := make(chan string, 1)
+	go func() {
+		line, _ := br.ReadString('\n')
+		firstLineCh <- line
+	}()
+
+	// First chunk must arrive BEFORE upstream finishes sending (proves streaming flush).
+	select {
+	case line := <-firstLineCh:
+		if line != "data: first\n" {
+			t.Fatalf("first chunk = %q, want data: first\\n", line)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseSecondChunk)
+		t.Fatalf("streaming response stalled instead of flushing first chunk")
+	}
+
+	close(releaseSecondChunk)
+	rest, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("read remainder: %v", err)
+	}
+	if !strings.Contains(string(rest), "data: second\n") {
+		t.Fatalf("missing second chunk in %q", string(rest))
+	}
+	if got := resp.Trailer.Get("X-Stream-Digest"); got != "sha256-ok" {
+		t.Fatalf("Trailer X-Stream-Digest = %q, want sha256-ok", got)
+	}
+}
+
+func TestProxyBlocksSelfLoopAndLoopbackByDefault(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	dialer := node.DialFunc((&net.Dialer{}).DialContext)
+	tr := node.NewHTTPTransport(dialer)
+	defer tr.CloseIdleConnections()
+
+	Serve(ctx, &wg, ln, Options{
+		ListenAddr: ln.Addr().String(),
+		Dialer:     dialer,
+		Transport:  tr,
+		Logf:       func(string, ...any) {},
+	})
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	proxyURL, _ := url.Parse("http://" + ln.Addr().String())
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+	}
+	defer client.CloseIdleConnections()
+
+	// Targeting the proxy itself must be rejected with 403.
+	resp, err := client.Get("http://" + ln.Addr().String() + "/loop")
+	if err != nil {
+		t.Fatalf("self-loop request error: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("self-loop status = %d, want 403", resp.StatusCode)
+	}
+
+	// Targeting another host loopback port must also be rejected by default.
+	resp2, err := client.Get("http://127.0.0.1:1/")
+	if err != nil {
+		t.Fatalf("loopback request error: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("loopback target status = %d, want 403", resp2.StatusCode)
 	}
 }

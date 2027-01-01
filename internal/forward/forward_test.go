@@ -85,6 +85,22 @@ func TestRewriteLocation(t *testing.T) {
 			want:      "http://peer-box:9999/other",
 			wantChg:   false,
 		},
+		{
+			name:      "target with path prefix strips prefix on same-origin redirect",
+			loc:       "http://peer-box:3773/app/login",
+			target:    mustParseURL("http://peer-box:3773/app"),
+			localHost: "127.0.0.1:3774",
+			want:      "http://127.0.0.1:3774/login",
+			wantChg:   true,
+		},
+		{
+			name:      "target with path prefix strips prefix on relative redirect",
+			loc:       "/app/settings",
+			target:    mustParseURL("http://peer-box:3773/app"),
+			localHost: "127.0.0.1:3774",
+			want:      "/settings",
+			wantChg:   true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -94,6 +110,134 @@ func TestRewriteLocation(t *testing.T) {
 				t.Fatalf("RewriteLocation(%q) = (%q, %v), want (%q, %v)", tc.loc, got, chg, tc.want, tc.wantChg)
 			}
 		})
+	}
+}
+
+func mustParseURL(raw string) *url.URL {
+	u, err := url.Parse(raw)
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
+func TestHTTPForwardBlocksDNSRebindingAndCSWSH(t *testing.T) {
+	var upstreamHits atomic.Int32
+	var lastOrigin atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		lastOrigin.Store(r.Header.Get("Origin"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	// Use an explicit default port to also verify CanonicalOrigin omits :80.
+	targetURL := mustParseURL(upstream.URL)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	ServeHTTP(ctx, &wg, ln, HTTPOptions{
+		ListenAddr:    ln.Addr().String(),
+		TargetURL:     targetURL,
+		Transport:     upstream.Client().Transport,
+		RewriteOrigin: true,
+		NonLoopback:   false,
+		Logf:          func(string, ...any) {},
+	})
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	client := &http.Client{}
+
+	t.Run("rejects DNS rebinding non-loopback Host", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/secret", nil)
+		req.Host = "evil.com:" + port
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 Forbidden", resp.StatusCode)
+		}
+		if upstreamHits.Load() != 0 {
+			t.Fatalf("upstream should not be dialed on forbidden Host")
+		}
+	})
+
+	t.Run("rejects cross-site WebSocket/POST from evil.com Origin", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/ws", nil)
+		req.Header.Set("Origin", "https://evil.com")
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 Forbidden", resp.StatusCode)
+		}
+		if upstreamHits.Load() != 0 {
+			t.Fatalf("upstream should not be dialed on forbidden Origin")
+		}
+	})
+
+	t.Run("forwards other local loopback Origin unchanged without spoofing target", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/api", nil)
+		req.Header.Set("Origin", "http://localhost:3000")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		if got := lastOrigin.Load().(string); got != "http://localhost:3000" {
+			t.Fatalf("upstream saw Origin = %q, want http://localhost:3000 (unchanged)", got)
+		}
+	})
+
+	t.Run("CanonicalOrigin strips default ports", func(t *testing.T) {
+		if got := CanonicalOrigin(mustParseURL("https://App.Tailxxxx.ts.net:443/path")); got != "https://app.tailxxxx.ts.net" {
+			t.Errorf("CanonicalOrigin https:443 = %q, want https://app.tailxxxx.ts.net", got)
+		}
+		if got := CanonicalOrigin(mustParseURL("http://peer:80/")); got != "http://peer" {
+			t.Errorf("CanonicalOrigin http:80 = %q, want http://peer", got)
+		}
+		if got := CanonicalOrigin(mustParseURL("http://peer:3773/")); got != "http://peer:3773" {
+			t.Errorf("CanonicalOrigin http:3773 = %q, want http://peer:3773", got)
+		}
+	})
+}
+
+func TestPipeConnsClosesNonHalfClosableOnSingleSideEOF(t *testing.T) {
+	// net.Pipe does not implement CloseWrite; closing one side must cause
+	// PipeConns to close the other side and return instead of leaking goroutines.
+	clientA, proxyA := net.Pipe()
+	proxyB, serverB := net.Pipe()
+	defer serverB.Close()
+
+	done := make(chan struct{})
+	go func() {
+		PipeConns(proxyA, proxyB)
+		close(done)
+	}()
+
+	// Client closes immediately while serverB remains open and idle.
+	_ = clientA.Close()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("PipeConns leaked when non-CloseWrite peer closed one direction")
 	}
 }
 

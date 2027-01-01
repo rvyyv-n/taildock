@@ -14,12 +14,15 @@ const DefaultDialTimeout = 15 * time.Second
 // DefaultShutdownTimeout bounds graceful HTTP server drain on shutdown.
 const DefaultShutdownTimeout = 3 * time.Second
 
-// ConnTracker tracks active connections so graceful shutdown can force-close
-// lingering tunnels (TCP forwards, CONNECT tunnels, hijacked upgrades/WebSockets).
+// ConnTracker tracks active connections and handler goroutines so graceful
+// shutdown can force-close lingering tunnels (TCP forwards, CONNECT tunnels,
+// hijacked upgrades/WebSockets) and wait for all handlers to exit without
+// risking WaitGroup Add/Wait races.
 type ConnTracker struct {
-	mu     sync.Mutex
-	closed bool
-	conns  map[io.Closer]struct{}
+	mu        sync.Mutex
+	closed    bool
+	conns     map[io.Closer]struct{}
+	handlerWG sync.WaitGroup
 }
 
 // NewConnTracker creates an empty ConnTracker.
@@ -27,6 +30,32 @@ func NewConnTracker() *ConnTracker {
 	return &ConnTracker{
 		conns: make(map[io.Closer]struct{}),
 	}
+}
+
+// BeginHandler registers a running connection handler goroutine. It returns
+// false if shutdown has already started; otherwise the caller must call
+// EndHandler when the goroutine finishes.
+func (t *ConnTracker) BeginHandler() bool {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return false
+	}
+	t.handlerWG.Add(1)
+	t.mu.Unlock()
+	return true
+}
+
+// EndHandler marks a tracked handler goroutine complete.
+func (t *ConnTracker) EndHandler() {
+	t.handlerWG.Done()
+}
+
+// CloseAndWait closes all tracked connections, prevents new connections or
+// handlers from starting, and waits until all tracked handler goroutines exit.
+func (t *ConnTracker) CloseAndWait() {
+	t.CloseAll()
+	t.handlerWG.Wait()
 }
 
 // Add registers c with the tracker. If CloseAll has already been called, Add
@@ -180,17 +209,26 @@ func (b *AcceptBackoff) Sleep(ctx context.Context) bool {
 	}
 }
 
-// PipeConns copies data bidirectionally between a and b until both directions complete,
-// propagating TCP half-close (CloseWrite) when supported by the destination.
+// PipeConns copies data bidirectionally between a and b until both directions
+// complete. On clean EOF, if the destination supports half-close (CloseWrite),
+// it propagates half-close so the peer can finish sending. When half-close is
+// unsupported (such as HTTP 101 upgrade bodies) or a non-EOF error occurs, both
+// ends are closed immediately so the peer does not leak goroutines or sockets.
 func PipeConns(a, b io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	copySide := func(dst, src io.ReadWriteCloser) {
 		defer wg.Done()
-		_, _ = io.Copy(dst, src)
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
+		_, err := io.Copy(dst, src)
+		if err == nil {
+			if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+				if cw.CloseWrite() == nil {
+					return
+				}
+			}
 		}
+		_ = a.Close()
+		_ = b.Close()
 	}
 	go copySide(a, b)
 	go copySide(b, a)

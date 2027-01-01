@@ -11,6 +11,7 @@ import (
 
 	"tailscale.com/envknob"
 	"tailscale.com/hostinfo"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/opt"
 )
@@ -67,24 +68,59 @@ func TestApplyTelemetryDefaults(t *testing.T) {
 		}
 	})
 
-	t.Run("defaults to true when unset", func(t *testing.T) {
+	t.Run("defaults to true in dev build when unset", func(t *testing.T) {
 		envknob.Setenv("TS_NO_LOGS_NO_SUPPORT", "")
 		_ = os.Unsetenv("TS_NO_LOGS_NO_SUPPORT")
 
-		ApplyTelemetryDefaults()
+		applyTelemetryDefaults(true)
 		if !envknob.NoLogsNoSupport() {
-			t.Fatalf("expected TS_NO_LOGS_NO_SUPPORT to default to true")
+			t.Fatalf("expected TS_NO_LOGS_NO_SUPPORT to default to true when HasLogTail=true")
+		}
+	})
+
+	t.Run("treats empty env value as unset in dev build", func(t *testing.T) {
+		envknob.Setenv("TS_NO_LOGS_NO_SUPPORT", "")
+
+		applyTelemetryDefaults(true)
+		if !envknob.NoLogsNoSupport() {
+			t.Fatalf("expected empty TS_NO_LOGS_NO_SUPPORT to be treated as unset")
+		}
+	})
+
+	t.Run("skips setting knob in slim build without logtail", func(t *testing.T) {
+		envknob.Setenv("TS_NO_LOGS_NO_SUPPORT", "")
+		_ = os.Unsetenv("TS_NO_LOGS_NO_SUPPORT")
+
+		applyTelemetryDefaults(false)
+		if envknob.NoLogsNoSupport() {
+			t.Fatalf("expected slim build (HasLogTail=false) to leave TS_NO_LOGS_NO_SUPPORT unset")
 		}
 	})
 
 	t.Run("preserves explicit user opt-in false", func(t *testing.T) {
 		envknob.Setenv("TS_NO_LOGS_NO_SUPPORT", "false")
 
-		ApplyTelemetryDefaults()
+		applyTelemetryDefaults(true)
 		if envknob.NoLogsNoSupport() {
 			t.Fatalf("expected explicit TS_NO_LOGS_NO_SUPPORT=false to be preserved")
 		}
 	})
+}
+
+func TestDataPlaneLogWarning(t *testing.T) {
+	status := &ipnstate.Status{
+		BackendState: "Stopped",
+		Health:       []string{"tailnet requires logging to be enabled. Remove --no-logs-no-support from tailscaled command line."},
+	}
+	warn := DataPlaneLogWarning(status)
+	if warn == "" {
+		t.Fatalf("expected DataPlaneLogWarning for flow-log tailnet error")
+	}
+
+	okStatus := &ipnstate.Status{BackendState: "Running"}
+	if got := DataPlaneLogWarning(okStatus); got != "" {
+		t.Fatalf("expected empty warning for Running status, got %q", got)
+	}
 }
 
 func TestApplyPrivacyModeKnobsAndHostinfoScrubbing(t *testing.T) {
@@ -145,8 +181,9 @@ func TestApplyPrivacyModeKnobsAndHostinfoScrubbing(t *testing.T) {
 }
 
 func TestScrubHostinfoClearsAllMetadata(t *testing.T) {
-	var desktop opt.Bool
+	var desktop, container opt.Bool
 	desktop.Set(true)
+	container.Set(true)
 	hi := &tailcfg.Hostinfo{
 		Hostname:       "real-laptop-name",
 		OSVersion:      "10.0.22631",
@@ -157,7 +194,12 @@ func TestScrubHostinfoClearsAllMetadata(t *testing.T) {
 		Machine:        "x86_64",
 		Package:        "tsnet",
 		GoVersion:      "go1.27.4",
+		GoArchVar:      "v3",
 		Desktop:        desktop,
+		Cloud:          "aws",
+		Env:            "k8s",
+		Container:      container,
+		App:            "taildock",
 	}
 
 	ScrubHostinfo(hi, "taildock")
@@ -166,7 +208,9 @@ func TestScrubHostinfoClearsAllMetadata(t *testing.T) {
 		t.Errorf("Hostname = %q, want taildock", hi.Hostname)
 	}
 	if hi.OSVersion != "" || hi.Distro != "" || hi.DistroVersion != "" || hi.DistroCodeName != "" ||
-		hi.DeviceModel != "" || hi.Machine != "" || hi.Package != "" || hi.GoVersion != "" || hi.Desktop != "" {
+		hi.DeviceModel != "" || hi.Machine != "" || hi.Package != "" || hi.GoVersion != "" ||
+		hi.GoArchVar != "" || hi.Desktop != "" || hi.Cloud != "" || hi.Env != "" ||
+		hi.Container != "" || hi.App != "" {
 		t.Errorf("expected all identifying hostinfo fields to be empty, got %+v", hi)
 	}
 }

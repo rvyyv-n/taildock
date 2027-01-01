@@ -47,16 +47,17 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 	acceptDone := make(chan struct{})
 	wg.Add(2)
 
-	// Shutdown watcher closes the listener and any active connections when ctx cancels.
+	// Shutdown watcher closes the listener and any active connections when ctx cancels,
+	// then waits for all connection handlers to exit.
 	go func() {
 		defer wg.Done()
 		select {
 		case <-ctx.Done():
 			_ = ln.Close()
-			tracker.CloseAll()
+			tracker.CloseAndWait()
 			<-acceptDone
 		case <-acceptDone:
-			tracker.CloseAll()
+			tracker.CloseAndWait()
 		}
 	}()
 
@@ -78,13 +79,17 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 			}
 			backoff.Reset()
 
+			if !tracker.BeginHandler() {
+				_ = clientConn.Close()
+				continue
+			}
 			if !tracker.Add(clientConn) {
+				tracker.EndHandler()
 				continue
 			}
 
-			wg.Add(1)
 			go func(c net.Conn) {
-				defer wg.Done()
+				defer tracker.EndHandler()
 				defer func() {
 					tracker.Remove(c)
 					_ = c.Close()

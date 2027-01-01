@@ -295,6 +295,22 @@ func TestParseFlagsDefaultsAndPrivateHostname(t *testing.T) {
 		}
 	})
 
+	t.Run("localhost and 127.0.0.1 duplicate rejected", func(t *testing.T) {
+		var out bytes.Buffer
+		_, err := parseFlagsWithEnv([]string{"-http", "localhost:3774=http://a:80", "-tcp", "127.0.0.1:03774=100.64.0.1:22"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err == nil || !strings.Contains(err.Error(), "duplicate listen address") {
+			t.Fatalf("expected duplicate listen address error, got %v", err)
+		}
+	})
+
+	t.Run("wildcard and loopback bind on same port rejected", func(t *testing.T) {
+		var out bytes.Buffer
+		_, err := parseFlagsWithEnv([]string{"-proxy", "0.0.0.0:3774", "-http", "3774=http://a:80"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err == nil || !strings.Contains(err.Error(), "conflicts with") {
+			t.Fatalf("expected wildcard port conflict error, got %v", err)
+		}
+	})
+
 	t.Run("unexpected positional arguments rejected", func(t *testing.T) {
 		var out bytes.Buffer
 		_, err := parseFlagsWithEnv([]string{"extra-arg"}, &out, fakeEnv, fakeCfgDir, fakeHost)

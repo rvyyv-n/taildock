@@ -20,13 +20,34 @@ import (
 )
 
 func main() {
-	cfg, err := config.ParseFlags(os.Args[1:], os.Stderr)
-	if err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
+		var usageErr *flagError
+		if errors.As(err, &usageErr) {
+			fmt.Fprintf(os.Stderr, "error: %v\n", usageErr.err)
+			os.Exit(2)
+		}
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(2)
+		os.Exit(1)
+	}
+}
+
+type flagError struct {
+	err error
+}
+
+func (e *flagError) Error() string { return e.err.Error() }
+func (e *flagError) Unwrap() error { return e.err }
+
+func run(args []string) error {
+	cfg, err := config.ParseFlags(args, os.Stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return &flagError{err: err}
 	}
 
 	for _, w := range cfg.Warnings {
@@ -35,7 +56,7 @@ func main() {
 
 	stateLock, err := lock.Acquire(cfg.StateDir)
 	if err != nil {
-		log.Fatalf("%v", err)
+		return err
 	}
 	defer func() {
 		if err := stateLock.Release(); err != nil {
@@ -47,7 +68,7 @@ func main() {
 	// invalid bind addresses fail fast without waiting for Tailscale startup.
 	bound, err := config.PreBind(cfg, nil)
 	if err != nil {
-		log.Fatalf("%v", err)
+		return err
 	}
 	defer bound.CloseAll()
 
@@ -82,7 +103,15 @@ func main() {
 
 	status, err := srv.Up(ctx)
 	if err != nil {
-		log.Fatalf("tailscale startup failed: %v", err)
+		if ctx.Err() != nil {
+			fmt.Println("\nStartup canceled.")
+			return nil
+		}
+		return fmt.Errorf("tailscale startup failed: %w", err)
+	}
+
+	if warn := node.DataPlaneLogWarning(status); warn != "" {
+		fmt.Fprintln(os.Stderr, warn)
 	}
 
 	var selfIPs []string
@@ -105,7 +134,7 @@ func main() {
 			fmt.Printf("  [%s] %-16s  %s (%s)\n", state, r.IP, r.DNS, r.Name)
 		}
 		if !cfg.HasListeners() {
-			return
+			return nil
 		}
 		fmt.Println()
 	}
@@ -121,6 +150,7 @@ func main() {
 			TargetURL:     fwd.TargetURL,
 			Transport:     transport,
 			RewriteOrigin: cfg.RewriteOrigin,
+			NonLoopback:   fwd.NonLoopback,
 		})
 		fmt.Printf("HTTP/WS forward active: http://%s -> %s\n", fwd.ListenAddr, fwd.RawTarget)
 	}
@@ -149,7 +179,11 @@ func main() {
 
 	fmt.Println("Press Ctrl+C to stop.")
 	<-ctx.Done()
+	// Restore default signal behavior immediately so a second Ctrl+C can force
+	// exit if graceful drain or tsnet teardown stalls.
+	stop()
 	fmt.Println("\nShutting down...")
 	wg.Wait()
 	transport.CloseIdleConnections()
+	return nil
 }
