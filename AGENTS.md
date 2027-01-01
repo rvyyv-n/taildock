@@ -1,0 +1,36 @@
+# AGENTS.md
+
+Tracked repository brief for **taildock** (`github.com/rvyyv-n/taildock`), a portable, zero-admin userspace client for Tailscale built in Go on top of `tailscale.com/tsnet`.
+
+## Layout
+
+- `cmd/taildock/`: main CLI entry point (migrated v1 baseline; Passes 1+ introduce `internal/` packages).
+- `scripts/build.ps1`, `scripts/build.sh`: reproducible standard and slim (`ts_omit_*`, `-s -w`) builds and optional user-scope install.
+- `docs/ROADMAP.md`: numbered build passes, acceptance criteria, and verification gates.
+- `docs/DECISIONS.md`: architectural decision records (ADRs).
+- `t3.json`: workspace scripts for T3 Code.
+
+## Commands & Verify
+
+```powershell
+go vet ./...                          # static analysis
+go test ./...                         # run unit tests
+.\scripts\build.ps1                   # dev build to dist\taildock.exe
+.\scripts\build.ps1 -Slim             # release/slim build (~17 MB, no logtail)
+.\scripts\build.ps1 -Slim -Install    # slim build + install to $HOME\.local\bin\taildock.exe
+```
+
+## Non-Negotiable Invariants
+
+1. **Zero admin / zero system footprint:** `taildock` must run entirely as an unprivileged standard user on Windows, macOS, and Linux. Never require UAC elevation, Wintun drivers, Windows services, or HKLM/Program Files writes.
+2. **Loopback by default:** Local proxy, forwarder, and dashboard listeners must bind `127.0.0.1` by default (including shorthand `:port`). Binding non-loopback interfaces must require an explicit address and emit a clear warning.
+3. **No surprise telemetry:** Slim/release builds omit `logtail` (`ts_omit_logtail`) so operational logs are not uploaded to external logging endpoints by default.
+4. **Single-binary, low-dependency discipline:** Prefer the Go standard library and packages already pulled by `tailscale.com` (e.g. `net/socks5`, `net/proxymux`, `//go:embed`) before adding external dependencies. Keep CGO disabled (`CGO_ENABLED=0`) for clean portable Windows builds.
+5. **Safe per-user PAC teardown (Pass 4+):** Any optional HKCU proxy/PAC feature must back up the prior user setting, restore it cleanly on exit, and recover stale `taildock` entries on next startup.
+6. **Trademark clarity:** Keep `taildock` clearly labeled as an independent, unofficial project built on `tsnet`, not affiliated with Tailscale Inc.
+
+## Development Workflow
+
+- Follow `docs/ROADMAP.md` pass by pass and record architectural trade-offs in `docs/DECISIONS.md`.
+- Every pass must clear `go vet ./...`, `go test ./...`, and `.\scripts\build.ps1 -Slim` before being marked complete.
+- Never commit compiled binaries (`*.exe`, `dist/`), state directories, or local logs.

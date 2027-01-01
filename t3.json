@@ -1,0 +1,35 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "id": "vet",
+      "name": "Go Vet",
+      "command": "go vet ./...",
+      "icon": "lint"
+    },
+    {
+      "id": "test",
+      "name": "Go Test",
+      "command": "go test ./...",
+      "icon": "test"
+    },
+    {
+      "id": "build",
+      "name": "Build Dev",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1",
+      "icon": "build"
+    },
+    {
+      "id": "build-slim",
+      "name": "Build Slim & Install",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Slim -Install",
+      "icon": "build"
+    },
+    {
+      "id": "peers",
+      "name": "List Peers",
+      "command": "go run ./cmd/taildock -peers",
+      "icon": "play"
+    }
+  ]
+}

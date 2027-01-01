@@ -1,0 +1,33 @@
+# Compiled binaries & build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+/taildock
+
+# Go test / coverage / profile artifacts
+*.test
+*.out
+coverage.*
+*.prof
+
+# Local state, logs & secrets
+.taildock/
+*.log
+*.state
+.env
+.env.*
+
+# Editor & OS clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local agent notes
+GEMINI.md
+CLAUDE.md
+.gemini/
+.claude/
