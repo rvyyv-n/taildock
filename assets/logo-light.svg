@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="taildock logo">
+  <rect width="128" height="128" rx="28" fill="#F4F5F7"/>
+  <rect x="0.5" y="0.5" width="127" height="127" rx="27.5" fill="none" stroke="#14161B" stroke-opacity="0.1"/>
+  <path d="M34 94V64A30 30 0 0 1 94 64V94" fill="none" stroke="#14161B" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="10" fill="#B0B6C2"/>
+  <circle cx="64" cy="94" r="10" fill="#14161B"/>
+</svg>

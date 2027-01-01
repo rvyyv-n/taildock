@@ -1,5 +1,12 @@
 <div align="center">
 
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+    <img src="assets/logo.svg" width="88" height="88" alt="taildock logo" />
+  </picture>
+</p>
+
 <h1>taildock</h1>
 
 <p>
