@@ -35,8 +35,18 @@ import (
 	"github.com/rvyyv-n/taildock/internal/ui"
 )
 
+var (
+	version  = "dev"
+	revision = "unknown"
+)
+
 func main() {
 	args := os.Args[1:]
+	// Inspecting a binary must not run PAC recovery or open a profile.
+	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
+		fmt.Printf("taildock %s (%s, %s/%s, %s)\n", version, revision, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		return
+	}
 	explorer := len(args) == 0 && explorerLaunch()
 	if explorer {
 		args = []string{"-desktop"}

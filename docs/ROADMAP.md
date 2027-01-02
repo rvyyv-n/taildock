@@ -3,7 +3,8 @@
 ## Where things stand
 
 - **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) merged into main. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
-- **Phase 4:** Passes 7 and 8 passed local verification. All five findings from the independent safety review have regression coverage and fixes. Native desktop checks remain open. Phase 5 starts with Pass 9.
+- **Phase 4:** Passes 7 and 8 passed local verification. All five findings from the independent safety review have regression coverage and fixes. Native desktop checks remain open.
+- **Phase 5:** Pass 9 passed a local release rehearsal. The [release guide](RELEASING.md) covers CI and publication. Hosted runs and the native checks above remain release gates.
 
 ### Binary Size Baseline & Guideline
 
@@ -21,6 +22,7 @@ Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 | Slim (`v0.4`, Phase 3 complete) | 19.12 | -39.3% | +49.5 KiB from Pass 5 for the embedded dashboard and HTTP defaults |
 | Slim (Pass 7) | 19.25 | -38.9% | Desktop sessions and native Windows tray |
 | Slim (Pass 8) | 19.33 | -38.6% | +83.5 KiB from Pass 7 for automatic routing and recovery |
+| Slim (Pass 9) | 19.33 | -38.6% | Windows amd64 release rehearsal with version metadata |
 
 **Size guideline:** Slim builds stay lean by using `ts_omit_*` and low-dependency discipline, and every pass records its measured size to catch unexpected dependency bloat. Size targets are **soft sanity checks** — never hard ceilings that block useful features.
 
@@ -35,7 +37,7 @@ Work is organized into six logical **Phases** (shippable milestones `v0.1` throu
 | **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Completed | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, `-preserve-host`, saved JSON profiles (Windows/Linux/macOS), clean login/log hygiene + `-open`, `-peers` & `-ping` | Slim TLS handshake verified | 18.80 MiB |
 | **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Completed | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | 19.12 MiB |
 | **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Verified locally | Windows & Linux tray and headless modes, opt-in profile activation at sign-in, network recovery, single-instance handoff, crash-safe opt-in per-user PAC | Independent safety review complete, native desktop checks pending | 19.33 MiB |
-| **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Pending | GitHub Actions CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, Windows & Linux user guides | Release & doc verification | Soft bloat check |
+| **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Verified locally | GitHub Actions CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, Windows & Linux user guides | Hosted CI and native desktop checks pending | 19.33 MiB |
 
 > **Scheduling note:** Phases execute linearly (`Phase 0 → 1 → 2 → 3 → 4 → 5`). Task `9.1` (GitHub Actions CI) has no dependency on Phases 2–4 and may optionally be pulled forward anytime after Pass 1.
 
@@ -249,12 +251,12 @@ The Linux binary served the PAC script during a two-node test. Node.js checked 5
 
 ---
 
-## Phase 5: Cross-Platform CI, Releases & User Documentation [Pending] (`v1.0`)
+## Phase 5: Cross-Platform CI, Releases & User Documentation [Verified locally] (`v1.0`)
 
 *Depends on: Phase 4 (task `9.1` may optionally be pulled forward anytime after Pass 1).*
 *Goal:* Ship a public-ready open-source `v1.0` with automated CI, reproducible multi-platform GitHub Releases, and complete user documentation.
 
-### Pass 9: CI, Tag-Driven GitHub Releases & Documentation [Pending]
+### Pass 9: CI, Tag-Driven GitHub Releases & Documentation [Verified locally]
 
 *Package ownership:* `.github/workflows/`, `scripts/`, `README.md`, `docs/`.
 
@@ -263,5 +265,17 @@ The Linux binary served the PAC script during a two-node test. Node.js checked 5
 | 9.1 | **GitHub Actions CI workflow:** run `go vet ./...`, `go test ./...` (with `-race` on Linux/macOS), slim cross-builds for Windows/Linux/macOS `amd64` + `arm64`, and automated slim binary size reporting (soft bloat warning, not a hard ceiling) | S |
 | 9.2 | **Tag-driven GitHub Releases workflow:** attach portable binaries, SHA-256 checksums, and build version metadata (`-ldflags -X` + `-version` flag) | S |
 | 9.3 | **Complete user documentation:** Windows & Linux quickstarts, T3 Code / SSH / browser setup guides, corporate/SmartScreen FAQ, PAC & privacy notes, and troubleshooting | S |
+
+**Local verification with Go 1.27.4.** All 390 tests and subtests passed in the standard, race and slim runs, with no skips. Vet passed for Linux, Windows and macOS. The PowerShell slim build, Bash slim build, private D-Bus tray test, dashboard syntax check and actionlint passed. The [quickstart](QUICKSTART.md) checksum commands accepted the downloads and rejected corrupted copies in PowerShell and Bash on Linux.
+
+Two builds of the same commit produced six byte-identical binaries and matching SHA-256 manifests. The Linux amd64 binary reported the expected version, commit, target and Go version. The packaging script rejected malformed versions, dirty versioned builds and existing output directories. A simulated size increase produced a warning without blocking packaging.
+
+| Portable binary | amd64 bytes | arm64 bytes |
+|---|---:|---:|
+| Windows | 20,269,056 | 18,521,600 |
+| Linux | 26,009,760 | 24,182,944 |
+| macOS | 19,894,032 | 18,551,058 |
+
+**Release checks.** A local stand-in for the GitHub CLI confirmed that the publish step selected six binaries and SHA256SUMS. A moved tag, a modified binary and a missing checksum each blocked publication. Independent QA found no blockers or major issues. The publish check now looks up the tag explicitly, even if a branch has the same name. The Linux quickstart matches the exact filename so an extra signature file cannot affect verification. Both cases passed local regression checks. No release or tag was created. Run the hosted jobs and finish the Phase 4 native desktop checks before publishing.
 
 **Phase 5 exit:** Public-ready open-source release with automated CI, reproducible cross-platform binaries, verified checksums, and clear user documentation.

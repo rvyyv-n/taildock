@@ -271,6 +271,7 @@ func parseFlagsWithEnv(
 		fmt.Fprintf(out, "  taildock -expose-tls 443=127.0.0.1:3000\n")
 		fmt.Fprintf(out, "  taildock -exit-node home-exit -proxy 127.0.0.1:1055\n")
 		fmt.Fprintf(out, "  taildock -private -http 3774=https://friend-host.tailxxxx.ts.net\n\n")
+		fmt.Fprint(out, "  -version\n    \tPrint build version and exit (use alone)\n")
 		fs.PrintDefaults()
 	}
 
