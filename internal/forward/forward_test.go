@@ -2,8 +2,15 @@ package forward
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -466,4 +473,293 @@ func TestServeTCPForwardBackoffAndShutdownTeardown(t *testing.T) {
 	if _, err := conn.Read(one); err == nil {
 		t.Fatalf("expected active client conn to be closed after shutdown")
 	}
+}
+
+func TestServeHTTPPreserveHostAndProtections(t *testing.T) {
+	var seenHost atomic.Value
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		seenHost.Store(r.Host)
+		if r.URL.Path == "/redirect-self" {
+			w.Header().Set("Location", "https://"+r.Host+"/after-login")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/redirect-other" {
+			w.Header().Set("Location", "https://accounts.example.com/auth")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("host=" + r.Host))
+	}))
+	defer upstream.Close()
+
+	targetURL := mustParseURL(upstream.URL)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	ServeHTTP(ctx, &wg, ln, HTTPOptions{
+		ListenAddr:    ln.Addr().String(),
+		TargetURL:     targetURL,
+		Transport:     upstream.Client().Transport,
+		RewriteOrigin: true,
+		PreserveHost:  true,
+		NonLoopback:   false,
+		Logf:          func(string, ...any) {},
+	})
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	t.Run("preserves loopback Host header over HTTPS upstream", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/dpop", nil)
+		req.Host = "localhost:" + port
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		wantHost := "localhost:" + port
+		if got := seenHost.Load().(string); got != wantHost {
+			t.Fatalf("upstream saw Host = %q, want %q", got, wantHost)
+		}
+		if string(body) != "host="+wantHost {
+			t.Fatalf("body = %q, want %q", string(body), "host="+wantHost)
+		}
+	})
+
+	t.Run("rewrites HTTPS self-redirect built from preserved Host back to http", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/redirect-self", nil)
+		req.Host = "localhost:" + port
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		wantLoc := "http://localhost:" + port + "/after-login"
+		if got := resp.Header.Get("Location"); got != wantLoc {
+			t.Fatalf("Location = %q, want %q", got, wantLoc)
+		}
+	})
+
+	t.Run("leaves cross-origin redirect intact with preserve-host", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/redirect-other", nil)
+		req.Host = "localhost:" + port
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if got := resp.Header.Get("Location"); got != "https://accounts.example.com/auth" {
+			t.Fatalf("Location = %q, want cross-origin URL intact", got)
+		}
+	})
+
+	t.Run("keeps DNS-rebinding Host and Origin rejections active", func(t *testing.T) {
+		before := upstreamHits.Load()
+
+		reqHost, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/secret", nil)
+		reqHost.Host = "evil.com:" + port
+		respHost, err := client.Do(reqHost)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = respHost.Body.Close()
+		if respHost.StatusCode != http.StatusForbidden {
+			t.Fatalf("non-loopback Host status = %d, want 403", respHost.StatusCode)
+		}
+
+		reqOrigin, _ := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/ws", nil)
+		reqOrigin.Host = "localhost:" + port
+		reqOrigin.Header.Set("Origin", "https://evil.com")
+		respOrigin, err := client.Do(reqOrigin)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = respOrigin.Body.Close()
+		if respOrigin.StatusCode != http.StatusForbidden {
+			t.Fatalf("non-loopback Origin status = %d, want 403", respOrigin.StatusCode)
+		}
+
+		if upstreamHits.Load() != before {
+			t.Fatalf("upstream should not have been hit for forbidden Host/Origin")
+		}
+	})
+}
+
+func makeSelfSignedTLSCert(t *testing.T) tls.Certificate {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:     []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	return tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  priv,
+	}
+}
+
+func TestServeExposeTCPAndTLSAndShutdown(t *testing.T) {
+	// Local service exposed to tailnet peers.
+	var localDials atomic.Int32
+	localSvc, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen local service: %v", err)
+	}
+	defer localSvc.Close()
+
+	go func() {
+		for {
+			c, err := localSvc.Accept()
+			if err != nil {
+				return
+			}
+			localDials.Add(1)
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	t.Run("plain TCP expose forwards and tears down cleanly", func(t *testing.T) {
+		tailnetLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tailnet mock: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		ServeExpose(ctx, &wg, tailnetLn, ExposeOptions{
+			ListenAddr: ":8080",
+			TargetAddr: localSvc.Addr().String(),
+			Logf:       func(string, ...any) {},
+		})
+
+		conn, err := net.DialTimeout("tcp", tailnetLn.Addr().String(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial expose: %v", err)
+		}
+		defer conn.Close()
+
+		msg := "hello-expose-tcp\n"
+		if _, err := conn.Write([]byte(msg)); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		buf := make([]byte, len(msg))
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			t.Fatalf("read echo: %v", err)
+		}
+		if string(buf) != msg {
+			t.Fatalf("echo = %q, want %q", string(buf), msg)
+		}
+
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("ServeExpose TCP hung on shutdown")
+		}
+	})
+
+	t.Run("TLS expose terminates TLS, skips local dial on bad handshake, and tears down cleanly", func(t *testing.T) {
+		cert := makeSelfSignedTLSCert(t)
+		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen raw: %v", err)
+		}
+		tlsLn := tls.NewListener(rawLn, &tls.Config{Certificates: []tls.Certificate{cert}})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		ServeExpose(ctx, &wg, tlsLn, ExposeOptions{
+			ListenAddr:       ":443",
+			TargetAddr:       localSvc.Addr().String(),
+			HandshakeTimeout: time.Second,
+			Logf:             func(string, ...any) {},
+		})
+
+		// Non-TLS garbage must fail handshake without dialing the local service.
+		dialsBefore := localDials.Load()
+		badConn, err := net.DialTimeout("tcp", rawLn.Addr().String(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial bad tls: %v", err)
+		}
+		_, _ = badConn.Write([]byte("NOT-TLS-CLIENT-HELLO\r\n"))
+		_ = badConn.SetReadDeadline(time.Now().Add(time.Second))
+		_, _ = io.ReadAll(badConn)
+		_ = badConn.Close()
+		if localDials.Load() != dialsBefore {
+			t.Fatalf("failed TLS handshake should not dial local service")
+		}
+
+		// Valid TLS client exchanges data through the TLS listener.
+		tlsConn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", rawLn.Addr().String(), &tls.Config{
+			InsecureSkipVerify: true,
+		})
+		if err != nil {
+			t.Fatalf("tls dial: %v", err)
+		}
+		defer tlsConn.Close()
+
+		msg := "hello-expose-tls\n"
+		if _, err := tlsConn.Write([]byte(msg)); err != nil {
+			t.Fatalf("tls write: %v", err)
+		}
+		buf := make([]byte, len(msg))
+		if _, err := io.ReadFull(tlsConn, buf); err != nil {
+			t.Fatalf("tls read echo: %v", err)
+		}
+		if string(buf) != msg {
+			t.Fatalf("tls echo = %q, want %q", string(buf), msg)
+		}
+
+		// Keep TLS tunnel open and cancel ctx to verify tracked shutdown.
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("ServeExpose TLS hung on shutdown")
+		}
+	})
 }

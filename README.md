@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-161b22?style=flat-square" alt="Platform: Windows, macOS, Linux" />
   <img src="https://img.shields.io/badge/engine-Go%20%2B%20tsnet-00add8?style=flat-square" alt="Go + tsnet" />
   <img src="https://img.shields.io/badge/privileges-zero%20admin-2ea043?style=flat-square" alt="Zero admin required" />
-  <img src="https://img.shields.io/badge/slim%20binary-~17%20MB-5b6cff?style=flat-square" alt="Slim binary ~17 MB" />
+  <img src="https://img.shields.io/badge/slim%20binary-~19%20MB-5b6cff?style=flat-square" alt="Slim binary ~19 MB" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6e7681?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -42,7 +42,7 @@ The official Tailscale Windows client requires administrator privileges to insta
 **taildock** embeds Tailscale's open-source [`tsnet`](https://pkg.go.dev/tailscale.com/tsnet) userspace networking stack (WireGuard encryption, NAT traversal, DERP relay fallback, and MagicDNS) inside a single portable Go executable. Run it as a standard user to bridge tailnet web apps, WebSockets, SSH, RDP, and proxies onto `localhost`—with zero system footprint.
 
 > [!NOTE]
-> **Current baseline (v0.2 — Phase 1 complete):** The hardened userspace CLI is modularized under `internal/` with loopback/Host/Origin security guards, exclusive state-dir locking, opt-in `-private` relay-only privacy mode, pooled HTTP/1.1 transport with redirect/cookie rewriting, RFC 9110 proxy hygiene with streaming/101 upgrade support, and graceful teardown. Combined SOCKS5+HTTP proxying, reverse sharing, saved profiles, an embedded dashboard, and a Windows system tray with optional per-user PAC routing are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+> **v0.3** adds a shared HTTP and SOCKS5 proxy port, tailnet service sharing, exit nodes, saved profiles and connection diagnostics. See the [roadmap](docs/ROADMAP.md) for planned desktop features.
 
 ## Highlights
 
@@ -68,11 +68,11 @@ The official Tailscale Windows client requires administrator privileges to insta
     </td>
     <td width="33%" valign="top">
       <strong>Built-in tailnet proxy</strong><br />
-      Spin up an RFC 9110-clean local HTTP/HTTPS CONNECT proxy onto your tailnet for browsers, curl, or CLI tools—with combined SOCKS5+HTTP multiplexing planned next.
+      Use HTTP, HTTPS CONNECT, or SOCKS5 on one local port. Configure your browser or CLI tool individually and optionally require a username and password.
     </td>
     <td width="33%" valign="top">
       <strong>Slim &amp; telemetry-free builds</strong><br />
-      Modular <code>ts_omit_*</code> builds trim the single binary from 31.5 MB down to ~17.3 MB and strip background <code>logtail</code> uploads.
+      Modular <code>ts_omit_*</code> builds trim the single binary from 31.5 MB down to ~19 MB and strip background <code>logtail</code> uploads.
     </td>
   </tr>
 </table>
@@ -96,10 +96,10 @@ cd taildock
 ```bash
 git clone https://github.com/rvyyv-n/taildock.git
 cd taildock
-./scripts/build.sh --slim --install
+bash scripts/build.sh --slim --install
 ```
 
-The `-Slim` / `--slim` build compiles a stripped `CGO_ENABLED=0` binary (~17.3 MB on Windows `amd64`) into `$HOME/.local/bin` with unused Tailscale subsystems and `logtail` telemetry omitted. Omit `-Install` / `--install` to output into `dist/` instead.
+The `-Slim` / `--slim` build compiles a stripped `CGO_ENABLED=0` binary (~19 MB on Windows `amd64`) into `$HOME/.local/bin` with unused Tailscale subsystems and `logtail` telemetry omitted. Omit `-Install` / `--install` to output into `dist/` instead.
 
 ---
 
@@ -109,9 +109,12 @@ The `-Slim` / `--slim` build compiles a stripped `CGO_ENABLED=0` binary (~17.3 M
 
 ```powershell
 taildock -peers
+taildock -ping workstation
 ```
 
-On first run, `taildock` prints a Tailscale login URL. Open it in your browser to add this userspace node to your tailnet (your login state persists in `%LOCALAPPDATA%\taildock` on Windows, or your OS user config directory elsewhere).
+On first run, `taildock` prints a Tailscale login URL. Use `-open` to launch your browser automatically, or follow the printed link to add this userspace node to your tailnet (your login state persists in `%LOCALAPPDATA%\taildock` on Windows, or your OS user config directory elsewhere).
+
+`-peers` reports a snapshot. An idle peer has no active path to show. `-ping` probes the peer and reports latency over direct UDP, a DERP relay, or a peer relay. A relayed first reply may switch to direct as the connection warms up.
 
 ### 2. Forward a tailnet web / WebSocket app to localhost
 
@@ -125,6 +128,8 @@ taildock -http 3774=https://friends-pc.tailxxxx.ts.net
 
 Then open `http://127.0.0.1:3774` in your browser or client app.
 
+If the app checks the local host and port in a signed request (for example, DPoP), add `-preserve-host`. The upstream connection still uses the target URL for dialing and TLS. The app must also agree with the client about the URL scheme and path. Origin rewriting remains a separate setting.
+
 ### 3. Forward raw TCP services (SSH, RDP, databases)
 
 ```powershell
@@ -132,11 +137,22 @@ taildock -tcp 2222=100.x.y.z:22
 taildock -tcp 3390=workstation.tailxxxx.ts.net:3389
 ```
 
-### 4. Run a local tailnet HTTP/HTTPS proxy
+### 4. Use one proxy for HTTP, HTTPS CONNECT and SOCKS5
 
 ```powershell
 taildock -proxy 127.0.0.1:1055
 ```
+
+In a second terminal, either command reaches the same tailnet service. The `socks5h` scheme sends the hostname to taildock for resolution.
+
+```sh
+curl --proxy http://127.0.0.1:1055 http://workstation:8080/
+curl --proxy socks5h://127.0.0.1:1055 http://workstation:8080/
+```
+
+Use both `-proxy-user` and `-proxy-pass` to require the same credentials for all three protocols. Command-line passwords may be visible in shell history and process listings. SOCKS5 supports TCP connections only.
+
+Keep the proxy on loopback. HTTP Basic and SOCKS5 password authentication send credentials without encryption between the client and the proxy.
 
 ### 5. Optional privacy / relay-only mode (`-private`)
 
@@ -151,6 +167,62 @@ taildock -private -http 3774=https://shared-app.tailxxxx.ts.net
 taildock -private -hostname my-bridge -peers
 ```
 
+### 6. Share a local service with your tailnet
+
+```sh
+taildock -expose 8080=127.0.0.1:3000
+taildock -expose-tls 443=3000
+```
+
+Run one command at a time. The first forwards tailnet TCP port 8080 to local port 3000. The second terminates TLS on the node's HTTPS name and forwards plaintext to the same service. TLS requires MagicDNS and HTTPS certificates on your tailnet. Omitting the remote port uses the service port.
+
+Only share services you intend other authorized peers to reach. The service sees a local connection, so check its authentication and tailnet access rules first.
+
+### 7. Choose an exit node
+
+```sh
+taildock -exit-node home-exit -proxy 1055
+```
+
+Use an approved exit peer's name or Tailscale IP. The selection applies to taildock's outbound connections outside the tailnet. It leaves system routes alone. Running listeners without an exit node clears the previous selection. Use `-exit-node=` to explicitly clear it.
+
+### 8. Save a profile
+
+Create a JSON file in your user configuration directory.
+
+| Platform | Default file |
+|---|---|
+| Windows | `%LOCALAPPDATA%\taildock\config.json` |
+| Linux | `$XDG_CONFIG_HOME/taildock/config.json` or `~/.config/taildock/config.json` |
+| macOS | `~/Library/Application Support/taildock/config.json` |
+
+```json
+{
+  "default": "work",
+  "profiles": {
+    "work": {
+      "hostname": "work-bridge",
+      "private": true,
+      "http": ["3774=https://workstation.example.ts.net"],
+      "preserve-host": true,
+      "tcp": ["2222=workstation:22"]
+    },
+    "home": {
+      "proxy": "1055",
+      "exit-node": "home-exit"
+    }
+  }
+}
+```
+
+Run `taildock` to load `work`, or `taildock -profile home` for the proxy. Use `-config` to select a different file. Explicit CLI flags override the profile, including `-private=false`. Repeated flags such as `-http` replace the entire corresponding list.
+
+Profile keys use the same spelling as the flags, without the leading dash. Use arrays for `http`, `tcp`, `expose` and `expose-tls`. Use `-config=` to ignore the file for a single run. Profiles share the same login unless you set separate `state-dir` values.
+
+`-peers` and `-ping` use the profile's node settings without starting its saved listeners or shares. To keep a listener running alongside diagnostics, specify it on the command line. An explicit proxy keeps the profile's credentials and exit route.
+
+Only load files you trust. A profile can share local services with your tailnet. If you store `proxy-user` and `proxy-pass`, the credentials are plaintext. Restrict file access to your account.
+
 <details>
 <summary>All CLI flags &amp; clean uninstall</summary>
 
@@ -160,8 +232,16 @@ taildock -private -hostname my-bridge -peers
 | `-state-dir` | `%LOCALAPPDATA%\taildock` | Directory for persisted Tailscale node keys and state (protected by an exclusive lockfile) |
 | `-http` | *(none)* | Repeatable HTTP/HTTPS + WebSocket reverse proxy (`[localPort=]http(s)://host[:port]`) |
 | `-tcp` | *(none)* | Repeatable raw TCP forward (`localPort=host:port`) |
-| `-proxy` | `127.0.0.1:1055` *(when no other mode is set)* | Local HTTP/HTTPS CONNECT proxy address |
-| `-peers` | `false` | Print reachable tailnet peers after connecting |
+| `-proxy` | `127.0.0.1:1055` *(when no other mode is set)* | Local HTTP, CONNECT and SOCKS5 proxy address |
+| `-proxy-user`, `-proxy-pass` | *(none)* | Require a username and password on both proxy protocols |
+| `-expose`, `-expose-tls` | *(none)* | Repeatable tailnet share (`[remotePort=]host:port` or a local port) |
+| `-exit-node` | *(none)* | Route outbound connections through an approved exit peer |
+| `-preserve-host` | `false` | Keep the incoming Host header on HTTP forwards |
+| `-config` | User config file | Select a JSON profile file |
+| `-profile` | Configured default | Select a named preset |
+| `-open` | `false` | Open the sign-in link in your browser |
+| `-peers` | `false` | Show peer OS, sharing and connection status |
+| `-ping` | *(none)* | Check peer latency and connection path by name or IP |
 | `-rewrite-origin` | `true` | Rewrite local same-origin `Origin` header on `-http` forwards to match upstream |
 | `-private` | `false` | Opt-in privacy / relay-only mode (DERP-only, omit LAN IPs, disable portmapper, scrub host metadata) |
 | `-verbose` | `false` | Enable backend debug logs |
@@ -187,7 +267,7 @@ Remove-Item "$env:LOCALAPPDATA\taildock" -Recurse -Force
 | System-wide virtual NIC (`100.x.y.z` everywhere) | No | Yes |
 | Automatic `*.ts.net` browser routing (per-user PAC) | Planned (Phase 4) | Built-in |
 | Embedded localhost dashboard & Windows system tray | Planned (Phases 3–4) | Built-in |
-| Single portable executable (~17 MB) | Yes | No |
+| Single portable executable (~19 MB) | Yes | No |
 
 ---
 
@@ -197,7 +277,7 @@ Development is organized into six logical phases (Passes 0–9) in [docs/ROADMAP
 
 - **Phase 0 — Foundation & Baseline (`v0.1`, Done — Pass 0):** Repository scaffold, v0.1 baseline, slim modular build scripts, ADRs.
 - **Phase 1 — Core Architecture & Hardening (`v0.2`, Done — Passes 1–2):** Modular `internal/` packages, loopback/Host/Origin security guards, fail-fast pre-bind validation, opt-in `-private` relay-only mode, state lockfile, redirect/cookie rewriting, pooled HTTP transport & timeouts, RFC 9110 proxy hygiene, graceful shutdown, and unit tests.
-- **Phase 2 — Power-User Networking, Profiles & Diagnostics (`v0.3`, Passes 3–4):** Dual SOCKS5+HTTP proxy mux, reverse `-expose`, `-exit-node`, `-preserve-host` for DPoP apps, saved JSON profiles (Windows/Linux/macOS), cleaner first-run login/log hygiene + `-open`, and direct-vs-DERP `-peers` & `-ping`.
+- **Phase 2 — Power-User Networking, Profiles & Diagnostics (`v0.3`, Done — Passes 3–4):** Dual SOCKS5+HTTP proxy mux, reverse `-expose`, `-exit-node`, `-preserve-host` for DPoP apps, saved JSON profiles (Windows/Linux/macOS), cleaner first-run login/log hygiene + `-open`, and direct-vs-DERP `-peers` & `-ping`.
 - **Phase 3 — Live Control Plane & Embedded Dashboard (`v0.4`, Passes 5–6):** Live runtime tunnel manager, CSRF/DNS-rebinding-hardened localhost JSON API, and embedded web dashboard (`//go:embed`, no Electron).
 - **Phase 4 — Desktop Companion (Windows & Linux) & Optional PAC (`v0.5`, Passes 7–8):** Zero-CGo Windows tray + Linux zero-root autostart (`systemd --user` / XDG) & tray/headless parity, single-instance handoff, and crash-safe per-user PAC routing (`*.ts.net` and `100.64.0.0/10`).
 - **Phase 5 — Cross-Platform CI, Releases & Documentation (`v1.0`, Pass 9):** Automated CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, and complete Windows & Linux user guides.

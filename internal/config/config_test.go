@@ -358,3 +358,201 @@ func TestPreBindFailsFastAndCleansUp(t *testing.T) {
 		t.Fatalf("expected earlier listener to be closed after PreBind failure")
 	}
 }
+
+func TestParseExposeMapping(t *testing.T) {
+	tests := []struct {
+		name              string
+		spec              string
+		useTLS            bool
+		wantRemotePort    string
+		wantListen        string
+		wantTarget        string
+		wantNonLoopTarget bool
+		wantErr           bool
+	}{
+		{
+			name:           "bare port defaults target to loopback and reuses port",
+			spec:           "3000",
+			wantRemotePort: "3000",
+			wantListen:     ":3000",
+			wantTarget:     "127.0.0.1:3000",
+		},
+		{
+			name:           "shorthand colon port defaults target to loopback",
+			spec:           ":3000",
+			wantRemotePort: "3000",
+			wantListen:     ":3000",
+			wantTarget:     "127.0.0.1:3000",
+		},
+		{
+			name:           "explicit loopback target without remote port",
+			spec:           "127.0.0.1:3000",
+			wantRemotePort: "3000",
+			wantListen:     ":3000",
+			wantTarget:     "127.0.0.1:3000",
+		},
+		{
+			name:           "explicit remote port and loopback target",
+			spec:           "8080=127.0.0.1:3000",
+			wantRemotePort: "8080",
+			wantListen:     ":8080",
+			wantTarget:     "127.0.0.1:3000",
+		},
+		{
+			name:           "tls remote port and bare local port",
+			spec:           "443=3000",
+			useTLS:         true,
+			wantRemotePort: "443",
+			wantListen:     ":443",
+			wantTarget:     "127.0.0.1:3000",
+		},
+		{
+			name:           "colon remote port and ipv6 loopback target",
+			spec:           ":8443=[::1]:03000",
+			useTLS:         true,
+			wantRemotePort: "8443",
+			wantListen:     ":8443",
+			wantTarget:     "[::1]:3000",
+		},
+		{
+			name:              "explicit non-loopback target flags warning",
+			spec:              "8080=192.168.1.25:3000",
+			wantRemotePort:    "8080",
+			wantListen:        ":8080",
+			wantTarget:        "192.168.1.25:3000",
+			wantNonLoopTarget: true,
+		},
+		{name: "empty spec", spec: "", wantErr: true},
+		{name: "missing remote port", spec: "=127.0.0.1:3000", wantErr: true},
+		{name: "missing target", spec: "8080=", wantErr: true},
+		{name: "remote port with host rejected", spec: "0.0.0.0:8080=127.0.0.1:3000", wantErr: true},
+		{name: "zero remote port rejected", spec: "0=127.0.0.1:3000", wantErr: true},
+		{name: "zero target port rejected", spec: "8080=127.0.0.1:0", wantErr: true},
+		{name: "unspecified ipv4 target rejected", spec: "8080=0.0.0.0:3000", wantErr: true},
+		{name: "unspecified mapped ipv4 target rejected", spec: "8080=[::ffff:0.0.0.0]:3000", wantErr: true},
+		{name: "unspecified ipv6 target rejected", spec: "8080=[::]:3000", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseExposeMapping(tc.spec, tc.useTLS)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ParseExposeMapping(%q, %v) succeeded (%+v), want error", tc.spec, tc.useTLS, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseExposeMapping(%q, %v) unexpected error: %v", tc.spec, tc.useTLS, err)
+			}
+			if got.RemotePort != tc.wantRemotePort || got.ListenAddr != tc.wantListen || got.TargetAddr != tc.wantTarget ||
+				got.TLS != tc.useTLS || got.TargetNonLoopback != tc.wantNonLoopTarget {
+				t.Fatalf("ParseExposeMapping(%q, %v) = %+v, want remotePort=%q listen=%q target=%q tls=%v nonLoop=%v",
+					tc.spec, tc.useTLS, got, tc.wantRemotePort, tc.wantListen, tc.wantTarget, tc.useTLS, tc.wantNonLoopTarget)
+			}
+		})
+	}
+}
+
+func TestParseNetworkingFlags(t *testing.T) {
+	fakeEnv := func(string) string { return "" }
+	fakeCfgDir := func() (string, error) { return "/tmp/taildock-test", nil }
+	fakeHost := func() string { return "dev-taildock" }
+
+	t.Run("proxy auth requires both user and pass and never leaks password in error", func(t *testing.T) {
+		var out bytes.Buffer
+		cfg, err := parseFlagsWithEnv([]string{"-proxy", "127.0.0.1:1055", "-proxy-user", "alice", "-proxy-pass", "s3cr:et"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.ProxyUser != "alice" || cfg.ProxyPass != "s3cr:et" {
+			t.Fatalf("got auth (%q, %q), want (alice, s3cr:et)", cfg.ProxyUser, cfg.ProxyPass)
+		}
+
+		if _, err := parseFlagsWithEnv([]string{"-proxy-user", "alice"}, &out, fakeEnv, fakeCfgDir, fakeHost); err == nil {
+			t.Fatalf("expected error when -proxy-pass is omitted")
+		}
+		if _, err := parseFlagsWithEnv([]string{"-proxy-pass", "secret-val"}, &out, fakeEnv, fakeCfgDir, fakeHost); err == nil || strings.Contains(err.Error(), "secret-val") {
+			t.Fatalf("expected error without leaking password, got %v", err)
+		}
+		if _, err := parseFlagsWithEnv([]string{"-http", "3774=http://peer:80", "-proxy-user", "alice", "-proxy-pass", "secret-val"}, &out, fakeEnv, fakeCfgDir, fakeHost); err == nil || strings.Contains(err.Error(), "secret-val") {
+			t.Fatalf("expected error when proxy is inactive without leaking password, got %v", err)
+		}
+		if _, err := parseFlagsWithEnv([]string{"-proxy-user", "bad:user", "-proxy-pass", "secret"}, &out, fakeEnv, fakeCfgDir, fakeHost); err == nil {
+			t.Fatalf("expected error for colon in -proxy-user")
+		}
+		tooLong := strings.Repeat("p", 256)
+		if _, err := parseFlagsWithEnv([]string{"-proxy-user", "alice", "-proxy-pass", tooLong}, &out, fakeEnv, fakeCfgDir, fakeHost); err == nil || strings.Contains(err.Error(), tooLong) {
+			t.Fatalf("expected error for >255 byte password without echoing secret, got %v", err)
+		}
+	})
+
+	t.Run("expose disables default proxy and rejects duplicate tailnet ports", func(t *testing.T) {
+		var out bytes.Buffer
+		cfg, err := parseFlagsWithEnv([]string{"-expose", "8080=3000", "-expose-tls", "443=127.0.0.1:3001"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.ProxyAddr != "" {
+			t.Errorf("ProxyAddr = %q, want empty when -expose is configured", cfg.ProxyAddr)
+		}
+		if !cfg.HasListeners() || len(cfg.ExposeForwards) != 2 {
+			t.Fatalf("expected 2 expose rules and HasListeners=true, got %+v", cfg.ExposeForwards)
+		}
+		if cfg.ExposeForwards[0].TLS || !cfg.ExposeForwards[1].TLS {
+			t.Errorf("unexpected TLS flags: %+v", cfg.ExposeForwards)
+		}
+
+		if _, err := parseFlagsWithEnv([]string{"-expose", "443=3000", "-expose-tls", "0443=3001"}, &out, fakeEnv, fakeCfgDir, fakeHost); err == nil || !strings.Contains(err.Error(), "duplicate tailnet expose port") {
+			t.Fatalf("expected duplicate tailnet expose port error, got %v", err)
+		}
+	})
+
+	t.Run("expose non-loopback target emits warning", func(t *testing.T) {
+		var out bytes.Buffer
+		cfg, err := parseFlagsWithEnv([]string{"-expose", "8080=192.168.1.10:3000"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "192.168.1.10:3000") {
+			t.Fatalf("Warnings = %v, want warning for non-loopback target", cfg.Warnings)
+		}
+	})
+
+	t.Run("exit-node explicit value, explicit empty reset, and whitespace rejection", func(t *testing.T) {
+		var out bytes.Buffer
+		cfg, err := parseFlagsWithEnv([]string{"-exit-node", "home-exit"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.ExitNode != "home-exit" || !cfg.ExitNodeExplicit {
+			t.Fatalf("got exit=(%q, explicit=%v), want (home-exit, true)", cfg.ExitNode, cfg.ExitNodeExplicit)
+		}
+		if cfg.ProxyAddr != DefaultProxyAddr {
+			t.Fatalf("expected default proxy with -exit-node alone, got %q", cfg.ProxyAddr)
+		}
+
+		cfgReset, err := parseFlagsWithEnv([]string{"-exit-node", "", "-peers"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err != nil {
+			t.Fatalf("unexpected error on explicit empty reset: %v", err)
+		}
+		if cfgReset.ExitNode != "" || !cfgReset.ExitNodeExplicit {
+			t.Fatalf("got reset=(%q, explicit=%v), want (\"\", true)", cfgReset.ExitNode, cfgReset.ExitNodeExplicit)
+		}
+
+		if _, err := parseFlagsWithEnv([]string{"-exit-node", "   "}, &out, fakeEnv, fakeCfgDir, fakeHost); err == nil {
+			t.Fatalf("expected error for whitespace-only -exit-node")
+		}
+	})
+
+	t.Run("preserve-host flag toggles option", func(t *testing.T) {
+		var out bytes.Buffer
+		cfg, err := parseFlagsWithEnv([]string{"-preserve-host", "-http", "3774=https://peer.ts.net"}, &out, fakeEnv, fakeCfgDir, fakeHost)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !cfg.PreserveHost {
+			t.Fatalf("PreserveHost = false, want true")
+		}
+	})
+}

@@ -14,7 +14,7 @@ try {
   $argsList = @("build", "-trimpath")
   if ($Slim) {
     $omitTags = @(
-      "ts_omit_ace", "ts_omit_acme", "ts_omit_advertiseexitnode", "ts_omit_advertiseroutes",
+      "ts_omit_ace", "ts_omit_advertiseexitnode", "ts_omit_advertiseroutes",
       "ts_omit_androidbin", "ts_omit_androiddns", "ts_omit_appconnectors", "ts_omit_aws",
       "ts_omit_bird", "ts_omit_captiveportal", "ts_omit_capture", "ts_omit_cliconndiag",
       "ts_omit_clientmetrics", "ts_omit_clientupdate", "ts_omit_cloud", "ts_omit_colorable",

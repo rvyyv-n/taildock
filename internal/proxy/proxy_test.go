@@ -3,13 +3,18 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -480,5 +485,586 @@ func TestProxyBlocksSelfLoopAndLoopbackByDefault(t *testing.T) {
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusForbidden {
 		t.Fatalf("loopback target status = %d, want 403", resp2.StatusCode)
+	}
+}
+
+func startEchoServer(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen echo: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+	return ln
+}
+
+func buildSOCKS5Request(cmd byte, host string, port uint16) []byte {
+	pkt := []byte{5, cmd, 0}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			pkt = append(pkt, 1)
+			pkt = append(pkt, ip4...)
+		} else {
+			pkt = append(pkt, 4)
+			pkt = append(pkt, ip.To16()...)
+		}
+	} else {
+		pkt = append(pkt, 3, byte(len(host)))
+		pkt = append(pkt, []byte(host)...)
+	}
+	pkt = binary.BigEndian.AppendUint16(pkt, port)
+	return pkt
+}
+
+func readSOCKS5Reply(t *testing.T, r io.Reader) byte {
+	t.Helper()
+	hdr := make([]byte, 4)
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		t.Fatalf("read socks5 reply header: %v", err)
+	}
+	if hdr[0] != 5 {
+		t.Fatalf("socks5 reply version = %d, want 5", hdr[0])
+	}
+	switch hdr[3] {
+	case 1:
+		_, err := io.ReadFull(r, make([]byte, 4+2))
+		if err != nil {
+			t.Fatalf("read socks5 ipv4 bind addr: %v", err)
+		}
+	case 3:
+		var l [1]byte
+		if _, err := io.ReadFull(r, l[:]); err != nil {
+			t.Fatalf("read socks5 domain len: %v", err)
+		}
+		if _, err := io.ReadFull(r, make([]byte, int(l[0])+2)); err != nil {
+			t.Fatalf("read socks5 domain bind addr: %v", err)
+		}
+	case 4:
+		if _, err := io.ReadFull(r, make([]byte, 16+2)); err != nil {
+			t.Fatalf("read socks5 ipv6 bind addr: %v", err)
+		}
+	default:
+		t.Fatalf("unexpected socks5 reply atyp %d", hdr[3])
+	}
+	return hdr[1]
+}
+
+func dialSOCKS5NoAuth(t *testing.T, proxyAddr, targetHost string, targetPort uint16) (net.Conn, byte) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write socks5 greeting: %v", err)
+	}
+	var resp [2]byte
+	if _, err := io.ReadFull(conn, resp[:]); err != nil {
+		_ = conn.Close()
+		t.Fatalf("read socks5 greeting reply: %v", err)
+	}
+	if resp[0] != 5 || resp[1] != 0 {
+		_ = conn.Close()
+		t.Fatalf("socks5 method reply = %v, want [5 0]", resp)
+	}
+	if _, err := conn.Write(buildSOCKS5Request(1, targetHost, targetPort)); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write socks5 connect: %v", err)
+	}
+	return conn, readSOCKS5Reply(t, conn)
+}
+
+func dialSOCKS5WithAuth(t *testing.T, proxyAddr, user, pass string, cmd byte, targetHost string, targetPort uint16) (net.Conn, byte) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	if _, err := conn.Write([]byte{5, 2, 0, 2}); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write socks5 greeting: %v", err)
+	}
+	var methodResp [2]byte
+	if _, err := io.ReadFull(conn, methodResp[:]); err != nil {
+		_ = conn.Close()
+		t.Fatalf("read socks5 method reply: %v", err)
+	}
+	if methodResp[0] != 5 || methodResp[1] != 2 {
+		_ = conn.Close()
+		t.Fatalf("socks5 method reply = %v, want [5 2]", methodResp)
+	}
+	authPkt := []byte{1, byte(len(user))}
+	authPkt = append(authPkt, []byte(user)...)
+	authPkt = append(authPkt, byte(len(pass)))
+	authPkt = append(authPkt, []byte(pass)...)
+	if _, err := conn.Write(authPkt); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write socks5 auth: %v", err)
+	}
+	var authResp [2]byte
+	if _, err := io.ReadFull(conn, authResp[:]); err != nil {
+		_ = conn.Close()
+		t.Fatalf("read socks5 auth reply: %v", err)
+	}
+	if authResp[0] != 1 || authResp[1] != 0 {
+		_ = conn.Close()
+		t.Fatalf("socks5 auth reply = %v, want [1 0]", authResp)
+	}
+	if _, err := conn.Write(buildSOCKS5Request(cmd, targetHost, targetPort)); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write socks5 request: %v", err)
+	}
+	return conn, readSOCKS5Reply(t, conn)
+}
+
+func TestCombinedSOCKS5AndHTTPMuxWithoutAuth(t *testing.T) {
+	echoLn := startEchoServer(t)
+	echoHost, echoPortStr, _ := net.SplitHostPort(echoLn.Addr().String())
+	echoPort, _ := strconv.Atoi(echoPortStr)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("http-via-mux"))
+	}))
+	defer upstream.Close()
+
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	dialer := node.DialFunc((&net.Dialer{}).DialContext)
+	tr := node.NewHTTPTransport(dialer)
+	defer tr.CloseIdleConnections()
+
+	Serve(ctx, &wg, proxyLn, Options{
+		ListenAddr:           proxyLn.Addr().String(),
+		Dialer:               dialer,
+		Transport:            tr,
+		AllowLoopbackTargets: true,
+		Logf:                 func(string, ...any) {},
+	})
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	// 1. SOCKS5 CONNECT over the shared listener.
+	sConn, reply := dialSOCKS5NoAuth(t, proxyLn.Addr().String(), echoHost, uint16(echoPort))
+	defer sConn.Close()
+	if reply != 0 {
+		t.Fatalf("SOCKS5 CONNECT reply = %d, want 0 (succeeded)", reply)
+	}
+	msg := "socks5-hello\n"
+	if _, err := sConn.Write([]byte(msg)); err != nil {
+		t.Fatalf("socks5 write: %v", err)
+	}
+	buf := make([]byte, len(msg))
+	if _, err := io.ReadFull(sConn, buf); err != nil {
+		t.Fatalf("socks5 read: %v", err)
+	}
+	if string(buf) != msg {
+		t.Fatalf("socks5 echo = %q, want %q", string(buf), msg)
+	}
+
+	// 2. Plain HTTP proxy over the exact same listener.
+	proxyURL, _ := url.Parse("http://" + proxyLn.Addr().String())
+	httpClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	resp, err := httpClient.Get(upstream.URL + "/ok")
+	if err != nil {
+		t.Fatalf("HTTP proxy GET failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "http-via-mux" {
+		t.Fatalf("HTTP proxy got status=%d body=%q, want 200/http-via-mux", resp.StatusCode, string(body))
+	}
+}
+
+func TestCombinedSOCKS5AndHTTPMuxWithSharedAuthAndNoSecretLogs(t *testing.T) {
+	const (
+		wantUser = "alice"
+		wantPass = "s3cr:et-pass!"
+	)
+	echoLn := startEchoServer(t)
+	echoHost, echoPortStr, _ := net.SplitHostPort(echoLn.Addr().String())
+	echoPort, _ := strconv.Atoi(echoPortStr)
+
+	var seenProxyAuth atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenProxyAuth.Store(r.Header.Get("Proxy-Authorization"))
+		_, _ = w.Write([]byte("authed-http"))
+	}))
+	defer upstream.Close()
+
+	var logMu sync.Mutex
+	var logs strings.Builder
+	captureLog := func(format string, args ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		fmt.Fprintf(&logs, format+"\n", args...)
+	}
+
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	dialer := node.DialFunc((&net.Dialer{}).DialContext)
+	tr := node.NewHTTPTransport(dialer)
+	defer tr.CloseIdleConnections()
+
+	Serve(ctx, &wg, proxyLn, Options{
+		ListenAddr:           proxyLn.Addr().String(),
+		Dialer:               dialer,
+		Transport:            tr,
+		Username:             wantUser,
+		Password:             wantPass,
+		AllowLoopbackTargets: true,
+		Logf:                 captureLog,
+	})
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	// HTTP without credentials -> 407 Proxy Authentication Required.
+	noAuthURL, _ := url.Parse("http://" + proxyLn.Addr().String())
+	noAuthClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(noAuthURL)}}
+	resp, err := noAuthClient.Get(upstream.URL + "/unauth")
+	if err != nil {
+		t.Fatalf("HTTP no-auth request error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("HTTP no-auth status = %d, want 407", resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("Proxy-Authenticate"), "Basic") {
+		t.Fatalf("missing Basic Proxy-Authenticate header: %q", resp.Header.Get("Proxy-Authenticate"))
+	}
+
+	// HTTP with wrong credentials -> 407.
+	badAuthURL := &url.URL{Scheme: "http", User: url.UserPassword(wantUser, "wrong"), Host: proxyLn.Addr().String()}
+	badAuthClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(badAuthURL)}}
+	respBad, err := badAuthClient.Get(upstream.URL + "/badauth")
+	if err != nil {
+		t.Fatalf("HTTP bad-auth request error: %v", err)
+	}
+	_ = respBad.Body.Close()
+	if respBad.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("HTTP bad-auth status = %d, want 407", respBad.StatusCode)
+	}
+
+	// HTTP with valid credentials -> 200 and Proxy-Authorization stripped before upstream.
+	goodAuthURL := &url.URL{Scheme: "http", User: url.UserPassword(wantUser, wantPass), Host: proxyLn.Addr().String()}
+	goodAuthClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(goodAuthURL)}}
+	respOK, err := goodAuthClient.Get(upstream.URL + "/ok")
+	if err != nil {
+		t.Fatalf("HTTP authed GET failed: %v", err)
+	}
+	body, _ := io.ReadAll(respOK.Body)
+	_ = respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK || string(body) != "authed-http" {
+		t.Fatalf("HTTP authed got status=%d body=%q, want 200/authed-http", respOK.StatusCode, string(body))
+	}
+	if got := seenProxyAuth.Load().(string); got != "" {
+		t.Fatalf("upstream received Proxy-Authorization header %q, want stripped", got)
+	}
+
+	// HTTP CONNECT without credentials -> 407; with valid credentials -> 200.
+	c1, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy for CONNECT: %v", err)
+	}
+	_, _ = c1.Write([]byte("CONNECT " + echoLn.Addr().String() + " HTTP/1.1\r\nHost: " + echoLn.Addr().String() + "\r\n\r\n"))
+	br1 := bufio.NewReader(c1)
+	line1, _ := br1.ReadString('\n')
+	_ = c1.Close()
+	if !strings.Contains(line1, "407") {
+		t.Fatalf("unauthed CONNECT status = %q, want 407", line1)
+	}
+
+	c2, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy for authed CONNECT: %v", err)
+	}
+	defer c2.Close()
+	basic := base64.StdEncoding.EncodeToString([]byte(wantUser + ":" + wantPass))
+	_, _ = c2.Write([]byte("CONNECT " + echoLn.Addr().String() + " HTTP/1.1\r\nHost: " + echoLn.Addr().String() + "\r\nProxy-Authorization: Basic " + basic + "\r\n\r\n"))
+	br2 := bufio.NewReader(c2)
+	line2, err := br2.ReadString('\n')
+	if err != nil || !strings.Contains(line2, "200 Connection Established") {
+		t.Fatalf("authed CONNECT status = %q (err=%v), want 200", line2, err)
+	}
+	_, _ = br2.ReadString('\n')
+	_, _ = c2.Write([]byte("connect-ok\n"))
+	echo2, err := br2.ReadString('\n')
+	if err != nil || echo2 != "connect-ok\n" {
+		t.Fatalf("authed CONNECT echo = %q (err=%v)", echo2, err)
+	}
+
+	// SOCKS5 offering only no-auth is rejected with 0xff (no acceptable methods).
+	sNoAuth, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial socks5 no-auth: %v", err)
+	}
+	_, _ = sNoAuth.Write([]byte{5, 1, 0})
+	var mResp [2]byte
+	if _, err := io.ReadFull(sNoAuth, mResp[:]); err != nil {
+		t.Fatalf("read socks5 reject: %v", err)
+	}
+	_ = sNoAuth.Close()
+	if mResp[0] != 5 || mResp[1] != 0xff {
+		t.Fatalf("socks5 no-auth reject = %v, want [5 255]", mResp)
+	}
+
+	// SOCKS5 with wrong password is rejected with auth status != 0.
+	sBad, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial socks5 bad-auth: %v", err)
+	}
+	_, _ = sBad.Write([]byte{5, 1, 2})
+	_, _ = io.ReadFull(sBad, mResp[:])
+	badAuthPkt := append([]byte{1, byte(len(wantUser))}, []byte(wantUser)...)
+	badAuthPkt = append(badAuthPkt, byte(len("nope")))
+	badAuthPkt = append(badAuthPkt, []byte("nope")...)
+	_, _ = sBad.Write(badAuthPkt)
+	var aResp [2]byte
+	if _, err := io.ReadFull(sBad, aResp[:]); err != nil {
+		t.Fatalf("read socks5 bad-auth reply: %v", err)
+	}
+	_ = sBad.Close()
+	if aResp[0] != 1 || aResp[1] == 0 {
+		t.Fatalf("socks5 bad-auth reply = %v, want non-zero status", aResp)
+	}
+
+	// SOCKS5 with valid credentials succeeds.
+	sGood, reply := dialSOCKS5WithAuth(t, proxyLn.Addr().String(), wantUser, wantPass, 1, echoHost, uint16(echoPort))
+	defer sGood.Close()
+	if reply != 0 {
+		t.Fatalf("authed SOCKS5 CONNECT reply = %d, want 0", reply)
+	}
+	_, _ = sGood.Write([]byte("socks-ok\n"))
+	sBuf := make([]byte, len("socks-ok\n"))
+	if _, err := io.ReadFull(sGood, sBuf); err != nil || string(sBuf) != "socks-ok\n" {
+		t.Fatalf("authed SOCKS5 echo = %q (err=%v)", string(sBuf), err)
+	}
+
+	// Logs must never contain the proxy password.
+	logMu.Lock()
+	logOutput := logs.String()
+	logMu.Unlock()
+	if strings.Contains(logOutput, wantPass) {
+		t.Fatalf("proxy logs leaked secret password: %q", logOutput)
+	}
+}
+
+func TestSOCKS5RejectsUDPAssociateAndRestrictedTargets(t *testing.T) {
+	var dialCount atomic.Int32
+	dialer := node.DialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialCount.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	})
+	tr := node.NewHTTPTransport(dialer)
+	defer tr.CloseIdleConnections()
+
+	t.Run("no-auth rejects UDP ASSOCIATE with commandNotSupported and blocks loopback/self targets", func(t *testing.T) {
+		proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen proxy: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		Serve(ctx, &wg, proxyLn, Options{
+			ListenAddr: proxyLn.Addr().String(),
+			Dialer:     dialer,
+			Transport:  tr,
+			Logf:       func(string, ...any) {},
+		})
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		// UDP ASSOCIATE (CMD=3) must return 0x07 (command not supported) without dialing or opening UDP.
+		uConn, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial proxy: %v", err)
+		}
+		_, _ = uConn.Write([]byte{5, 1, 0})
+		var mResp [2]byte
+		_, _ = io.ReadFull(uConn, mResp[:])
+		_, _ = uConn.Write(buildSOCKS5Request(3, "0.0.0.0", 0))
+		reply := readSOCKS5Reply(t, uConn)
+		_ = uConn.Close()
+		if reply != 7 {
+			t.Fatalf("SOCKS5 UDP ASSOCIATE reply = %d, want 7 (command not supported)", reply)
+		}
+
+		// Loopback target rejected when AllowLoopbackTargets is false.
+		lConn, lReply := dialSOCKS5NoAuth(t, proxyLn.Addr().String(), "127.0.0.1", 80)
+		_ = lConn.Close()
+		if lReply == 0 {
+			t.Fatalf("expected SOCKS5 loopback target to be rejected")
+		}
+
+		// Self-loop target rejected.
+		selfHost, selfPortStr, _ := net.SplitHostPort(proxyLn.Addr().String())
+		selfPort, _ := strconv.Atoi(selfPortStr)
+		selfConn, selfReply := dialSOCKS5NoAuth(t, proxyLn.Addr().String(), selfHost, uint16(selfPort))
+		_ = selfConn.Close()
+		if selfReply == 0 {
+			t.Fatalf("expected SOCKS5 self-loop target to be rejected")
+		}
+
+		// Domain "localhost" and "sub.localhost." targets rejected.
+		for _, dom := range []string{"localhost", "localhost.", "sub.localhost"} {
+			domConn, domReply := dialSOCKS5NoAuth(t, proxyLn.Addr().String(), dom, 80)
+			_ = domConn.Close()
+			if domReply == 0 {
+				t.Fatalf("expected SOCKS5 %q target to be rejected", dom)
+			}
+		}
+
+		if dialCount.Load() != 0 {
+			t.Fatalf("dialer was invoked %d times for rejected UDP/loopback/self SOCKS5 requests, want 0", dialCount.Load())
+		}
+	})
+
+	t.Run("authed SOCKS5 also rejects UDP ASSOCIATE with commandNotSupported", func(t *testing.T) {
+		proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen proxy: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		Serve(ctx, &wg, proxyLn, Options{
+			ListenAddr: proxyLn.Addr().String(),
+			Dialer:     dialer,
+			Transport:  tr,
+			Username:   "bob",
+			Password:   "pw",
+			Logf:       func(string, ...any) {},
+		})
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		uConn, reply := dialSOCKS5WithAuth(t, proxyLn.Addr().String(), "bob", "pw", 3, "0.0.0.0", 0)
+		_ = uConn.Close()
+		if reply != 7 {
+			t.Fatalf("authed SOCKS5 UDP ASSOCIATE reply = %d, want 7 (command not supported)", reply)
+		}
+	})
+}
+
+func TestProxyTrackedShutdownPreMuxIdleAndActiveSOCKS5(t *testing.T) {
+	echoLn := startEchoServer(t)
+	echoHost, echoPortStr, _ := net.SplitHostPort(echoLn.Addr().String())
+	echoPort, _ := strconv.Atoi(echoPortStr)
+
+	dialStarted := make(chan struct{}, 1)
+	dialer := node.DialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "slow-peer.ts.net:443" {
+			select {
+			case dialStarted <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	})
+	tr := node.NewHTTPTransport(dialer)
+	defer tr.CloseIdleConnections()
+
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	Serve(ctx, &wg, proxyLn, Options{
+		ListenAddr:           proxyLn.Addr().String(),
+		Dialer:               dialer,
+		Transport:            tr,
+		AllowLoopbackTargets: true,
+		Logf:                 func(string, ...any) {},
+	})
+
+	// 1. Pre-mux idle client: connects and sends 0 bytes (parked in proxymux peek).
+	idleConn, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial idle client: %v", err)
+	}
+	defer idleConn.Close()
+
+	// 2. Active SOCKS5 tunnel kept open across shutdown.
+	activeSocks, reply := dialSOCKS5NoAuth(t, proxyLn.Addr().String(), echoHost, uint16(echoPort))
+	defer activeSocks.Close()
+	if reply != 0 {
+		t.Fatalf("active SOCKS5 reply = %d, want 0", reply)
+	}
+
+	// 3. In-flight hung SOCKS5 dial waiting on ctx cancellation.
+	hungDialConn, err := net.DialTimeout("tcp", proxyLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial hung socks5: %v", err)
+	}
+	defer hungDialConn.Close()
+	_, _ = hungDialConn.Write([]byte{5, 1, 0})
+	var mResp [2]byte
+	if _, err := io.ReadFull(hungDialConn, mResp[:]); err != nil {
+		t.Fatalf("read hung greeting: %v", err)
+	}
+	_, _ = hungDialConn.Write(buildSOCKS5Request(1, "slow-peer.ts.net", 443))
+	select {
+	case <-dialStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("slow SOCKS5 dial did not start")
+	}
+
+	// Trigger shutdown: must promptly close pre-mux idle conn, active SOCKS5 conn,
+	// cancel hung SOCKS5 dial, and drain wg well before proxymux's 15s peek timeout.
+	start := time.Now()
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("proxy.Serve hung on shutdown with pre-mux idle client and active/hung SOCKS5")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("shutdown took too long (%v); pre-mux idle client may not have been closed promptly", elapsed)
+	}
+
+	for name, c := range map[string]net.Conn{
+		"pre-mux idle":  idleConn,
+		"active SOCKS5": activeSocks,
+	} {
+		_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		one := make([]byte, 1)
+		if _, err := c.Read(one); err == nil {
+			t.Fatalf("expected %s connection to be closed on shutdown", name)
+		}
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -54,6 +56,9 @@ func run(args []string) error {
 		fmt.Fprintln(os.Stderr, w)
 	}
 
+	restoreLogFilter := node.InstallStdLogFilter(cfg.Verbose)
+	defer restoreLogFilter()
+
 	stateLock, err := lock.Acquire(cfg.StateDir)
 	if err != nil {
 		return err
@@ -80,14 +85,26 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var onAuthURL func(string)
+	if cfg.OpenBrowser {
+		onAuthURL = func(authURL string) {
+			if err := node.OpenBrowser(authURL); err != nil {
+				fmt.Fprintf(os.Stderr, "Could not open browser automatically: %v\n", err)
+			}
+		}
+	}
+	userLogf := node.NewUserLogf(node.UserLogOptions{
+		Verbose:   cfg.Verbose,
+		Output:    func(line string) { fmt.Println(line) },
+		OnAuthURL: onAuthURL,
+	})
+
 	srv := node.NewServer(node.Options{
 		Hostname: cfg.Hostname,
 		StateDir: cfg.StateDir,
 		Private:  cfg.Private,
 		Verbose:  cfg.Verbose,
-		UserLogf: func(format string, args ...any) {
-			fmt.Printf(format+"\n", args...)
-		},
+		UserLogf: userLogf,
 	})
 	defer func() {
 		if err := srv.Close(); err != nil && ctx.Err() == nil {
@@ -95,9 +112,16 @@ func run(args []string) error {
 		}
 	}()
 
-	modeNote := ""
+	var notes []string
+	if cfg.ProfileName != "" {
+		notes = append(notes, "profile: "+cfg.ProfileName)
+	}
 	if cfg.Private {
-		modeNote = " [private relay-only mode]"
+		notes = append(notes, "private relay-only mode")
+	}
+	modeNote := ""
+	if len(notes) > 0 {
+		modeNote = " [" + strings.Join(notes, ", ") + "]"
 	}
 	fmt.Printf("Starting userspace Tailscale node %q%s (state: %s)...\n", cfg.Hostname, modeNote, cfg.StateDir)
 
@@ -124,19 +148,98 @@ func run(args []string) error {
 	}
 	fmt.Printf("Connected to tailnet! Node: %s (%s)\n", selfDNS, strings.Join(selfIPs, ", "))
 
-	if cfg.ListPeers {
-		fmt.Println("\nReachable peers:")
-		for _, r := range node.ExtractPeers(status) {
-			state := "offline"
-			if r.Online {
-				state = "online "
+	client, err := srv.LocalClient()
+	if err != nil {
+		return fmt.Errorf("tailscale local client: %w", err)
+	}
+	if cfg.ExitNodeExplicit || cfg.HasListeners() {
+		exitRes, err := node.ConfigureExitNode(ctx, client, status, node.ExitNodeConfig{
+			Target:   cfg.ExitNode,
+			Explicit: cfg.ExitNodeExplicit,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("\nStartup canceled.")
+				return nil
 			}
-			fmt.Printf("  [%s] %-16s  %s (%s)\n", state, r.IP, r.DNS, r.Name)
+			return fmt.Errorf("configure exit node: %w", err)
 		}
-		if !cfg.HasListeners() {
-			return nil
+		if exitRes.Warning != "" {
+			fmt.Fprintln(os.Stderr, exitRes.Warning)
 		}
+		switch {
+		case exitRes.Auto != "":
+			fmt.Printf("Exit node selected:       %s\n", exitRes.Auto)
+		case exitRes.PeerIP != "" || exitRes.PeerDNS != "" || exitRes.PeerName != "":
+			label := exitRes.PeerDNS
+			if label == "" {
+				label = exitRes.PeerName
+			}
+			fmt.Printf("Exit node selected:       %s (%s)\n", label, exitRes.PeerIP)
+		case exitRes.Cleared:
+			if cfg.ExitNodeExplicit {
+				fmt.Println("Exit node cleared.")
+			} else {
+				fmt.Println("Cleared previously persisted exit node.")
+			}
+		}
+	}
+
+	if cfg.ListPeers {
+		fmt.Println("\nTailnet peers:")
+		fmt.Print(node.FormatPeers(node.ExtractPeers(status)))
+	}
+
+	if cfg.PingTarget != "" {
+		pingOpts := node.PingOptions{
+			Count:       node.DefaultPingCount,
+			UntilDirect: true,
+			OnStart: func(label string, ip netip.Addr) {
+				if label != "" && label != ip.String() {
+					fmt.Printf("\nPinging %s (%s)...\n", label, ip)
+				} else {
+					fmt.Printf("\nPinging %s...\n", ip)
+				}
+			},
+			OnResult: func(reply node.PingReply) {
+				fmt.Printf("  %s\n", node.FormatPingReply(reply))
+			},
+		}
+		if cfg.Private {
+			pingOpts.Count = 1
+			pingOpts.UntilDirect = false
+		}
+		if _, err := node.PingPeer(ctx, client, status, cfg.PingTarget, pingOpts); err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("\nPing canceled.")
+				return nil
+			}
+			return err
+		}
+	}
+
+	if !cfg.HasListeners() {
+		return nil
+	}
+	if cfg.ListPeers || cfg.PingTarget != "" {
 		fmt.Println()
+	}
+
+	// Open all tailnet-only -expose / -expose-tls listeners before launching
+	// any server goroutines so partial startup failures clean up cleanly.
+	var exposeListeners []net.Listener
+	if len(cfg.ExposeForwards) > 0 {
+		specs := make([]node.ExposeListenSpec, len(cfg.ExposeForwards))
+		for i, exp := range cfg.ExposeForwards {
+			specs[i] = node.ExposeListenSpec{
+				ListenAddr: exp.ListenAddr,
+				TLS:        exp.TLS,
+			}
+		}
+		exposeListeners, err = node.BindExposeListeners(specs, srv)
+		if err != nil {
+			return err
+		}
 	}
 
 	transport := node.NewHTTPTransport(srv)
@@ -150,9 +253,14 @@ func run(args []string) error {
 			TargetURL:     fwd.TargetURL,
 			Transport:     transport,
 			RewriteOrigin: cfg.RewriteOrigin,
+			PreserveHost:  cfg.PreserveHost,
 			NonLoopback:   fwd.NonLoopback,
 		})
-		fmt.Printf("HTTP/WS forward active: http://%s -> %s\n", fwd.ListenAddr, fwd.RawTarget)
+		note := ""
+		if cfg.PreserveHost {
+			note = " [preserve-host]"
+		}
+		fmt.Printf("HTTP/WS forward active: http://%s -> %s%s\n", fwd.ListenAddr, fwd.RawTarget, note)
 	}
 
 	for i, fwd := range cfg.TCPForwards {
@@ -166,6 +274,35 @@ func run(args []string) error {
 		fmt.Printf("TCP forward active:     %s -> %s\n", fwd.ListenAddr, fwd.TargetAddr)
 	}
 
+	selfHost := selfDNS
+	if selfHost == "" && len(selfIPs) > 0 {
+		selfHost = selfIPs[0]
+	}
+	for i, exp := range cfg.ExposeForwards {
+		ln := exposeListeners[i]
+		forward.ServeExpose(ctx, &wg, ln, forward.ExposeOptions{
+			ListenAddr: exp.ListenAddr,
+			TargetAddr: exp.TargetAddr,
+		})
+		if exp.TLS {
+			endpoint := exp.ListenAddr
+			if selfHost != "" {
+				if exp.RemotePort == "443" {
+					endpoint = "https://" + selfHost
+				} else {
+					endpoint = "https://" + net.JoinHostPort(selfHost, exp.RemotePort)
+				}
+			}
+			fmt.Printf("Tailnet TLS expose:     %s -> %s\n", endpoint, exp.TargetAddr)
+		} else {
+			endpoint := exp.ListenAddr
+			if selfHost != "" {
+				endpoint = net.JoinHostPort(selfHost, exp.RemotePort)
+			}
+			fmt.Printf("Tailnet expose active:  %s -> %s\n", endpoint, exp.TargetAddr)
+		}
+	}
+
 	if cfg.ProxyAddr != "" {
 		ln := bound.Proxy
 		bound.Proxy = nil
@@ -173,8 +310,14 @@ func run(args []string) error {
 			ListenAddr: cfg.ProxyAddr,
 			Dialer:     srv,
 			Transport:  transport,
+			Username:   cfg.ProxyUser,
+			Password:   cfg.ProxyPass,
 		})
-		fmt.Printf("HTTP/CONNECT proxy:     http://%s\n", cfg.ProxyAddr)
+		authNote := ""
+		if cfg.ProxyUser != "" || cfg.ProxyPass != "" {
+			authNote = ", auth enabled"
+		}
+		fmt.Printf("SOCKS5+HTTP proxy:      http://%s (also socks5h://%s%s)\n", cfg.ProxyAddr, cfg.ProxyAddr, authNote)
 	}
 
 	fmt.Println("Press Ctrl+C to stop.")

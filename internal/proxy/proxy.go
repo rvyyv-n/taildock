@@ -3,6 +3,8 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -15,15 +17,19 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/net/proxymux"
+
 	"github.com/rvyyv-n/taildock/internal/forward"
 	"github.com/rvyyv-n/taildock/internal/node"
 )
 
-// Options configures the local HTTP and HTTPS CONNECT proxy server.
+// Options configures the local combined SOCKS5 + HTTP/HTTPS CONNECT proxy server.
 type Options struct {
 	ListenAddr           string
 	Dialer               node.Dialer
 	Transport            http.RoundTripper
+	Username             string
+	Password             string
 	DialTimeout          time.Duration
 	ShutdownTimeout      time.Duration
 	AllowLoopbackTargets bool
@@ -57,6 +63,11 @@ func NewHandler(opts Options, tracker *forward.ConnTracker) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !checkHTTPProxyAuth(r, opts) {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="taildock"`)
+			http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
+			return
+		}
 		if r.Method == http.MethodConnect {
 			handleConnect(w, r, opts, dialTimeout, tracker)
 			return
@@ -65,12 +76,39 @@ func NewHandler(opts Options, tracker *forward.ConnTracker) http.Handler {
 	})
 }
 
-// Serve starts serving the HTTP/CONNECT proxy on an already-bound listener with
-// graceful shutdown and active connection tracking.
+func checkHTTPProxyAuth(r *http.Request, opts Options) bool {
+	if opts.Username == "" && opts.Password == "" {
+		return true
+	}
+	raw := r.Header.Get("Proxy-Authorization")
+	scheme, token, ok := strings.Cut(raw, " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
+	if err != nil {
+		return false
+	}
+	user, pass, ok := strings.Cut(string(decoded), ":")
+	if !ok {
+		return false
+	}
+	userMatch := subtle.ConstantTimeCompare([]byte(user), []byte(opts.Username))
+	passMatch := subtle.ConstantTimeCompare([]byte(pass), []byte(opts.Password))
+	return userMatch == 1 && passMatch == 1
+}
+
+// Serve starts serving a combined SOCKS5 + HTTP/CONNECT proxy on an already-bound
+// listener using tailscale.com/net/proxymux and tailscale.com/net/socks5, with
+// graceful shutdown and active connection tracking (including pre-mux idle clients).
 func Serve(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts Options) *http.Server {
 	logf := opts.Logf
 	if logf == nil {
 		logf = log.Printf
+	}
+	dialTimeout := opts.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = forward.DefaultDialTimeout
 	}
 	shutdownTimeout := opts.ShutdownTimeout
 	if shutdownTimeout <= 0 {
@@ -81,7 +119,10 @@ func Serve(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts Option
 	}
 
 	tracker := forward.NewConnTracker()
-	trackedLn := forward.NewTrackedListener(ln, tracker)
+	muxLn := &muxAcceptListener{Listener: forward.NewTrackedListener(ln, tracker), ctx: ctx, logf: logf}
+	socksLn, httpLn := proxymux.SplitSOCKSAndHTTP(muxLn)
+	socksTrackedLn := &socksTrackedListener{Listener: socksLn, tracker: tracker, needAuth: opts.Username != "" || opts.Password != ""}
+	socksSrv := newSOCKS5Server(ctx, opts, dialTimeout, tracker, logf)
 
 	httpSrv := &http.Server{
 		Addr:              opts.ListenAddr,
@@ -90,29 +131,38 @@ func Serve(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts Option
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
-	done := make(chan struct{})
-	wg.Add(2)
+	httpDone := make(chan struct{})
+	socksDone := make(chan struct{})
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		defer close(done)
-		if err := httpSrv.Serve(trackedLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		defer close(httpDone)
+		if err := httpSrv.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) && (ctx.Err() == nil || !errors.Is(err, net.ErrClosed)) {
 			logf("http proxy server error (%s): %v", opts.ListenAddr, err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		defer close(socksDone)
+		if err := socksSrv.Serve(socksTrackedLn); err != nil && ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+			logf("socks5 proxy server error (%s): %v", opts.ListenAddr, err)
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		select {
 		case <-ctx.Done():
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-			defer cancel()
-			if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-				_ = httpSrv.Close()
-			}
-			tracker.CloseAndWait()
-			<-done
-		case <-done:
-			tracker.CloseAndWait()
+		case <-httpDone:
+		case <-socksDone:
 		}
+		_ = ln.Close()
+		_ = socksLn.Close()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			_ = httpSrv.Close()
+		}
+		tracker.CloseAndWait()
 	}()
 
 	return httpSrv
@@ -140,8 +190,9 @@ func validateTargetHostPort(targetHost, targetPort string, opts Options) error {
 }
 
 func isLoopbackOrUnspecified(host string) bool {
-	h := strings.Trim(strings.TrimSpace(host), "[]")
-	if strings.EqualFold(h, "localhost") {
+	h := strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), ".")
+	lower := strings.ToLower(h)
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
 		return true
 	}
 	ip, err := netip.ParseAddr(h)
@@ -160,6 +211,10 @@ func handleConnect(w http.ResponseWriter, r *http.Request, opts Options, dialTim
 	}
 	if err := validateTargetHostPort(host, port, opts); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if opts.Dialer == nil {
+		http.Error(w, "proxy dialer is not configured", http.StatusBadGateway)
 		return
 	}
 

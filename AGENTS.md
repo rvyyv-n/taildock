@@ -5,11 +5,11 @@ Tracked repository brief for **taildock** (`github.com/rvyyv-n/taildock`), a por
 ## Layout
 
 - `cmd/taildock/`: thin CLI entrypoint wiring flags, state locking, pre-bind validation, `tsnet`, and graceful shutdown.
-- `internal/config/`: CLI flag parsing, mapping parser, loopback normalization, duplicate/wildcard conflict checks, and fail-fast listener pre-binding.
+- `internal/config/`: CLI flags, strict JSON profiles and overrides, mapping parser, loopback normalization, duplicate/wildcard conflict checks, and fail-fast listener pre-binding.
 - `internal/lock/`: cross-platform exclusive state-dir lockfile (`LockFileEx` on Windows, `Flock` on Unix).
-- `internal/node/`: `tsnet.Server` setup, `Dialer` interface, telemetry defaults, opt-in `-private` relay-only mode (`envknob` + `hostinfo` scrubbing), pooled HTTP/1.1 transport, and peer extraction.
-- `internal/forward/`: HTTP/WebSocket reverse proxy (Host/Origin hardening, redirect/cookie rewriting), raw TCP forwarder, `Accept()` backoff, and connection tracking/teardown.
-- `internal/proxy/`: RFC 9110 HTTP/HTTPS `CONNECT` proxy with hop-by-hop header stripping, streaming flush, trailers, HTTP `101` upgrades, and self-loop/loopback target protection.
+- `internal/node/`: `tsnet.Server` setup, `Dialer` interface, telemetry defaults, opt-in `-private` relay-only mode (`envknob` + `hostinfo` scrubbing), pooled HTTP/1.1 transport, exit-node preferences, share listeners, login handling and peer diagnostics.
+- `internal/forward/`: HTTP/WebSocket reverse proxy (Host/Origin hardening, redirect/cookie rewriting), TCP forwarding in both directions, TLS termination, `Accept()` backoff, and connection tracking/teardown.
+- `internal/proxy/`: Combined SOCKS5 (TCP) and HTTP/HTTPS `CONNECT` proxy with optional shared authentication, hop-by-hop header stripping, streaming flush, trailers, HTTP `101` upgrades, and self-loop/loopback target protection.
 - `scripts/build.ps1`, `scripts/build.sh`: reproducible standard and slim (`ts_omit_*`, `-s -w`) builds and optional user-scope install.
 - `docs/ROADMAP.md`: logical phases (Phases 0–5), numbered build passes (Passes 0–9), acceptance criteria, and verification gates.
 - `docs/DECISIONS.md`: architectural decision records (ADRs).
@@ -21,7 +21,7 @@ Tracked repository brief for **taildock** (`github.com/rvyyv-n/taildock`), a por
 go vet ./...                          # static analysis
 go test ./...                         # run unit tests
 .\scripts\build.ps1                   # dev build to dist\taildock.exe
-.\scripts\build.ps1 -Slim             # release/slim build (~17 MB, no logtail)
+.\scripts\build.ps1 -Slim             # release/slim build (~19 MB, no logtail)
 .\scripts\build.ps1 -Slim -Install    # slim build + install to $HOME\.local\bin\taildock.exe
 ```
 

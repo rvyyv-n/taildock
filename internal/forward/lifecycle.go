@@ -130,8 +130,13 @@ func (l *TrackedListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	tc := &trackedConn{Conn: c, tracker: l.tracker}
-	if !l.tracker.Add(tc) {
+	return l.tracker.Track(c)
+}
+
+// Track unregisters the connection on close and preserves TCP half-close.
+func (t *ConnTracker) Track(c net.Conn) (net.Conn, error) {
+	tc := &trackedConn{Conn: c, tracker: t}
+	if !t.Add(tc) {
 		return nil, net.ErrClosed
 	}
 	return tc, nil
@@ -150,6 +155,14 @@ func (c *trackedConn) Close() error {
 		err = c.Conn.Close()
 	})
 	return err
+}
+
+// CloseRead forwards half-close when supported by the underlying connection.
+func (c *trackedConn) CloseRead() error {
+	if cr, ok := c.Conn.(interface{ CloseRead() error }); ok {
+		return cr.CloseRead()
+	}
+	return nil
 }
 
 // CloseWrite forwards half-close when supported by the underlying connection.
