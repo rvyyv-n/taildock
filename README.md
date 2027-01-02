@@ -1,40 +1,23 @@
-# taildock
+# <img src="assets/logo.svg" width="32" alt=""> taildock
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
-  <img src="assets/logo.svg" width="125" alt="taildock logo">
-</picture>
+taildock is a portable, userspace Tailscale client for Windows, macOS, and Linux. Built on [tsnet](https://pkg.go.dev/tailscale.com/tsnet), it runs as a single executable without administrator rights, a network driver, or a background service.
 
-[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)](#build-and-run)
-[![Go](https://img.shields.io/badge/Go-1.27.4-00ADD8.svg)](go.mod)
-[![Powered by tsnet](https://img.shields.io/badge/Tailscale-tsnet-24292f.svg)](https://pkg.go.dev/tailscale.com/tsnet)
-[![License](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
+taildock joins your tailnet as its own device. You choose which apps use it through local port forwards or a proxy. Your system routes and DNS settings stay unchanged.
 
-**taildock** connects your apps to a Tailscale network from a single executable on **Windows, macOS, and Linux**. Run it as a standard user, sign in, and open a private web app or SSH session through a local port. No administrator privileges, network driver, or system service required.
+## What it does
 
-## What taildock solves
-
-Your home server runs a web app at `workstation:3000`, but you can't install a VPN client on your laptop. Once you've [built taildock](#build-and-run) and put it on your PATH, you can give the app a local address with one command.
-
-```sh
-taildock -http 8080=http://workstation:3000
-```
-
-Follow the sign-in link, then open **[http://127.0.0.1:8080](http://127.0.0.1:8080)**. taildock forwards requests from that address to the web app over your tailnet. Other apps keep using their usual network connection.
-
-## Highlights
-
-- **Live dashboard.** Add, edit, start, or stop tunnels without reconnecting. Check traffic, inspect recent errors, and save a working setup as a profile.
-- **Web and TCP forwarding.** Open HTTP, HTTPS, and WebSocket apps in a browser, or connect an existing SSH, RDP, or database client to a local port.
-- **One proxy port.** Use HTTP, HTTPS CONNECT, and SOCKS5 with optional username and password authentication. Choose an exit node for outbound traffic.
-- **Reverse sharing.** Let authorized peers reach a service on your machine, with optional TLS termination on your tailnet hostname.
-- **Peer diagnostics.** Check which devices are online, measure latency, and see whether a connection is direct or relayed.
+- **Web and TCP forwarding.** Map a local port to an HTTP or WebSocket app (`-http`) or a TCP service such as SSH or RDP (`-tcp`).
+- **Local proxy and exit nodes.** Serve SOCKS5 and HTTP, including HTTPS via CONNECT, on one port (`-proxy`), with optional authentication and exit node routing (`-exit-node`).
+- **Share local services.** Let authorized peers reach a local service over TCP (`-expose`) or TLS (`-expose-tls`).
+- **Embedded dashboard.** Use `-ui` to manage live tunnels, search and ping peers, switch exit nodes, and inspect traffic.
+- **Profiles and diagnostics.** Load a saved JSON profile (`-profile`), list peers (`-peers`), or check latency and see whether a connection is direct or relayed (`-ping`).
+- **Relay-only mode.** Use `-private` to route peer traffic through DERP relays, omit local network addresses, and reduce the device information shared with peers.
 
 ## Build and run
 
-You'll need [Go 1.27.4 or newer](https://go.dev/dl/) to build and a Tailscale account with access to the services you want to reach. Clone or download this repository, open a terminal in its root directory, and run the commands for your platform.
+You'll need [Go 1.27.4 or newer](https://go.dev/dl/) to build. Run the commands for your platform from the repository root.
 
-**Windows · PowerShell**
+**Windows (PowerShell)**
 
 ```powershell
 .\scripts\build.ps1 -Slim
@@ -48,29 +31,43 @@ bash scripts/build.sh --slim
 ./dist/taildock -ui
 ```
 
-The executable in `dist/` includes the dashboard. You can copy it to another machine with the same OS and architecture. Go is only needed on the build machine.
+Open the full dashboard link printed in the terminal and sign in to Tailscale if prompted. **Keep the link private.** The part after `#` grants control of the session. Press `Ctrl+C` in the terminal to disconnect.
 
-1. Open the full dashboard link printed in the terminal. Select **Sign in to Tailscale** if prompted.
-2. Open **Peers**, find your server, and choose **Tunnel**. For the example above, enter `8080` under **Listen address or port** and `http://workstation:3000` under **Destination**. Replace `workstation` with your server's name or Tailscale IP.
-3. Choose **Create tunnel**, then open [http://127.0.0.1:8080](http://127.0.0.1:8080). Choose **Save profile** in the dashboard to reuse your setup.
+To install the executable in `$HOME/.local/bin` instead of `dist/`, add `-Install` on Windows or `--install` on macOS and Linux to the build command.
 
-Keep taildock running while you use the tunnels. Press **Ctrl+C** in the terminal to disconnect.
+## Examples
 
-> [!IMPORTANT]
-> Keep the dashboard link private. It contains the token that controls this session. If you refresh the page, reopen the full link from the terminal.
+Run one command at a time. Replace `workstation` with your peer's name or Tailscale IP. If `taildock` isn't on your PATH, use `.\dist\taildock.exe` on Windows or `./dist/taildock` on macOS and Linux.
 
-## Compatibility
+```sh
+# Open the web app at http://127.0.0.1:8080 and use SSH on 127.0.0.1:2222
+taildock -http 8080=http://workstation:3000 -tcp 2222=workstation:22
 
-taildock runs as its own node on your tailnet. Apps use a forwarded port or an explicitly configured proxy. Starting taildock leaves system routes and DNS settings alone.
+# Start an HTTP and SOCKS5 proxy on 127.0.0.1:1055
+taildock -proxy 1055
 
-Local ports listen on `127.0.0.1` by default. SOCKS5 supports TCP connections only. You can run all tunnels from the command line and leave the dashboard off.
+# Share a local web app over HTTPS (requires MagicDNS and HTTPS certificates)
+taildock -hostname preview -expose-tls 443=3000
+
+# List peers or check the connection to one of them
+taildock -peers
+taildock -ping workstation
+```
+
+## Defaults and limitations
+
+- **Local access.** Forwards and proxies listen on `127.0.0.1` by default. The dashboard always stays on that address and requires a session token to access its API.
+- **Proxy behavior.** With no flags and no default profile, taildock starts the proxy on port 1055. Running `-ui` alone skips this default. SOCKS5 supports TCP only.
+- **Log uploads.** Slim builds omit `logtail`. Standard builds disable log uploads by default.
+- **Network access.** taildock creates no system-wide network interface. Use `taildock -ping workstation` to test a peer through taildock.
+- **One process per state directory.** Combine multiple tunnels in one command or manage them from the dashboard.
 
 ## Documentation
 
-- [Command-line examples, profiles, and troubleshooting](docs/USAGE.md)
-- [Roadmap and tested platforms](docs/ROADMAP.md)
-- [Architecture and privacy decisions](docs/DECISIONS.md)
+- [Usage guide](docs/USAGE.md) — command-line examples, dashboard, profiles, privacy, and troubleshooting
+- [Design decisions](docs/DECISIONS.md) — architecture, security, and trade-offs
+- [Roadmap](docs/ROADMAP.md) — completed work and planned features
 
-## License and credits
+## License
 
-taildock is released under the [MIT License](LICENSE). It is an independent, unofficial project built on Tailscale's [tsnet](https://pkg.go.dev/tailscale.com/tsnet) library. It is not affiliated with, sponsored by, or endorsed by Tailscale Inc.
+taildock is available under the [MIT License](LICENSE). It is an independent, unofficial project built on tsnet and is not affiliated with Tailscale Inc.
