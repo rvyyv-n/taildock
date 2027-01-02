@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -124,6 +125,43 @@ func run(args []string) error {
 	}
 	fmt.Printf("Connected to tailnet! Node: %s (%s)\n", selfDNS, strings.Join(selfIPs, ", "))
 
+	if cfg.ExitNodeExplicit || cfg.HasListeners() {
+		lc, err := srv.LocalClient()
+		if err != nil {
+			return fmt.Errorf("tailscale local client: %w", err)
+		}
+		exitRes, err := node.ConfigureExitNode(ctx, lc, status, node.ExitNodeConfig{
+			Target:   cfg.ExitNode,
+			Explicit: cfg.ExitNodeExplicit,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("\nStartup canceled.")
+				return nil
+			}
+			return fmt.Errorf("configure exit node: %w", err)
+		}
+		if exitRes.Warning != "" {
+			fmt.Fprintln(os.Stderr, exitRes.Warning)
+		}
+		switch {
+		case exitRes.Auto != "":
+			fmt.Printf("Exit node active:       %s\n", exitRes.Auto)
+		case exitRes.PeerIP != "" || exitRes.PeerDNS != "" || exitRes.PeerName != "":
+			label := exitRes.PeerDNS
+			if label == "" {
+				label = exitRes.PeerName
+			}
+			fmt.Printf("Exit node active:       %s (%s)\n", label, exitRes.PeerIP)
+		case exitRes.Cleared:
+			if cfg.ExitNodeExplicit {
+				fmt.Println("Exit node cleared.")
+			} else {
+				fmt.Println("Cleared previously persisted exit node.")
+			}
+		}
+	}
+
 	if cfg.ListPeers {
 		fmt.Println("\nReachable peers:")
 		for _, r := range node.ExtractPeers(status) {
@@ -139,6 +177,23 @@ func run(args []string) error {
 		fmt.Println()
 	}
 
+	// Open all tailnet-only -expose / -expose-tls listeners before launching
+	// any server goroutines so partial startup failures clean up cleanly.
+	var exposeListeners []net.Listener
+	if len(cfg.ExposeForwards) > 0 {
+		specs := make([]node.ExposeListenSpec, len(cfg.ExposeForwards))
+		for i, exp := range cfg.ExposeForwards {
+			specs[i] = node.ExposeListenSpec{
+				ListenAddr: exp.ListenAddr,
+				TLS:        exp.TLS,
+			}
+		}
+		exposeListeners, err = node.BindExposeListeners(specs, srv)
+		if err != nil {
+			return err
+		}
+	}
+
 	transport := node.NewHTTPTransport(srv)
 	var wg sync.WaitGroup
 
@@ -150,9 +205,14 @@ func run(args []string) error {
 			TargetURL:     fwd.TargetURL,
 			Transport:     transport,
 			RewriteOrigin: cfg.RewriteOrigin,
+			PreserveHost:  cfg.PreserveHost,
 			NonLoopback:   fwd.NonLoopback,
 		})
-		fmt.Printf("HTTP/WS forward active: http://%s -> %s\n", fwd.ListenAddr, fwd.RawTarget)
+		note := ""
+		if cfg.PreserveHost {
+			note = " [preserve-host]"
+		}
+		fmt.Printf("HTTP/WS forward active: http://%s -> %s%s\n", fwd.ListenAddr, fwd.RawTarget, note)
 	}
 
 	for i, fwd := range cfg.TCPForwards {
@@ -166,6 +226,35 @@ func run(args []string) error {
 		fmt.Printf("TCP forward active:     %s -> %s\n", fwd.ListenAddr, fwd.TargetAddr)
 	}
 
+	selfHost := selfDNS
+	if selfHost == "" && len(selfIPs) > 0 {
+		selfHost = selfIPs[0]
+	}
+	for i, exp := range cfg.ExposeForwards {
+		ln := exposeListeners[i]
+		forward.ServeExpose(ctx, &wg, ln, forward.ExposeOptions{
+			ListenAddr: exp.ListenAddr,
+			TargetAddr: exp.TargetAddr,
+		})
+		if exp.TLS {
+			endpoint := exp.ListenAddr
+			if selfHost != "" {
+				if exp.RemotePort == "443" {
+					endpoint = "https://" + selfHost
+				} else {
+					endpoint = "https://" + net.JoinHostPort(selfHost, exp.RemotePort)
+				}
+			}
+			fmt.Printf("Tailnet TLS expose:     %s -> %s\n", endpoint, exp.TargetAddr)
+		} else {
+			endpoint := exp.ListenAddr
+			if selfHost != "" {
+				endpoint = net.JoinHostPort(selfHost, exp.RemotePort)
+			}
+			fmt.Printf("Tailnet expose active:  %s -> %s\n", endpoint, exp.TargetAddr)
+		}
+	}
+
 	if cfg.ProxyAddr != "" {
 		ln := bound.Proxy
 		bound.Proxy = nil
@@ -173,8 +262,14 @@ func run(args []string) error {
 			ListenAddr: cfg.ProxyAddr,
 			Dialer:     srv,
 			Transport:  transport,
+			Username:   cfg.ProxyUser,
+			Password:   cfg.ProxyPass,
 		})
-		fmt.Printf("HTTP/CONNECT proxy:     http://%s\n", cfg.ProxyAddr)
+		authNote := ""
+		if cfg.ProxyUser != "" || cfg.ProxyPass != "" {
+			authNote = ", auth enabled"
+		}
+		fmt.Printf("SOCKS5+HTTP proxy:      http://%s (also socks5h://%s%s)\n", cfg.ProxyAddr, cfg.ProxyAddr, authNote)
 	}
 
 	fmt.Println("Press Ctrl+C to stop.")

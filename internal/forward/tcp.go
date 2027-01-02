@@ -13,13 +13,14 @@ import (
 
 // TCPOptions configures a raw TCP port forwarder.
 type TCPOptions struct {
-	ListenAddr     string
-	TargetAddr     string
-	Dialer         node.Dialer
-	DialTimeout    time.Duration
-	BackoffInitial time.Duration
-	BackoffMax     time.Duration
-	Logf           func(format string, args ...any)
+	ListenAddr       string
+	TargetAddr       string
+	Dialer           node.Dialer
+	DialTimeout      time.Duration
+	HandshakeTimeout time.Duration
+	BackoffInitial   time.Duration
+	BackoffMax       time.Duration
+	Logf             func(format string, args ...any)
 }
 
 // ServeTCP serves a raw TCP forwarder on an already-bound listener, tracking all
@@ -32,6 +33,10 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 	dialTimeout := opts.DialTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = DefaultDialTimeout
+	}
+	handshakeTimeout := opts.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = DefaultDialTimeout
 	}
 	listenAddr := opts.ListenAddr
 	if listenAddr == "" {
@@ -94,6 +99,19 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 					tracker.Remove(c)
 					_ = c.Close()
 				}()
+
+				// A TLS share must authenticate the connection before opening the local service.
+				if hc, ok := c.(interface{ HandshakeContext(context.Context) error }); ok {
+					hsCtx, hsCancel := context.WithTimeout(ctx, handshakeTimeout)
+					err := hc.HandshakeContext(hsCtx)
+					hsCancel()
+					if err != nil {
+						if ctx.Err() == nil {
+							logf("expose TLS handshake (%s -> %s) failed: %v", listenAddr, opts.TargetAddr, err)
+						}
+						return
+					}
+				}
 
 				dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 				defer cancel()

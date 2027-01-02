@@ -41,6 +41,15 @@ type TCPForward struct {
 	NonLoopback bool
 }
 
+// ExposeForward defines a validated tailnet-to-local reverse sharing rule.
+type ExposeForward struct {
+	RemotePort        string
+	ListenAddr        string
+	TargetAddr        string
+	TLS               bool
+	TargetNonLoopback bool
+}
+
 // Config holds the parsed and validated CLI configuration.
 type Config struct {
 	Hostname         string
@@ -48,18 +57,24 @@ type Config struct {
 	StateDir         string
 	HTTPForwards     []HTTPForward
 	TCPForwards      []TCPForward
+	ExposeForwards   []ExposeForward
 	ProxyAddr        string
 	ProxyNonLoopback bool
+	ProxyUser        string
+	ProxyPass        string
+	ExitNode         string
+	ExitNodeExplicit bool
 	ListPeers        bool
 	RewriteOrigin    bool
+	PreserveHost     bool
 	Private          bool
 	Verbose          bool
 	Warnings         []string
 }
 
-// HasListeners reports whether any forwarding or proxy listeners are configured.
+// HasListeners reports whether any forwarding, reverse expose, or proxy listeners are configured.
 func (c *Config) HasListeners() bool {
-	return len(c.HTTPForwards) > 0 || len(c.TCPForwards) > 0 || c.ProxyAddr != ""
+	return len(c.HTTPForwards) > 0 || len(c.TCPForwards) > 0 || len(c.ExposeForwards) > 0 || c.ProxyAddr != ""
 }
 
 // BoundListeners holds pre-bound TCP listeners for every configured service.
@@ -164,24 +179,36 @@ func parseFlagsWithEnv(
 	}
 
 	var (
-		hostname      string
-		stateDir      string
-		httpSpecs     stringSlice
-		tcpSpecs      stringSlice
-		proxyRaw      string
-		listPeers     bool
-		rewriteOrigin bool
-		privateMode   bool
-		verbose       bool
+		hostname       string
+		stateDir       string
+		httpSpecs      stringSlice
+		tcpSpecs       stringSlice
+		exposeSpecs    stringSlice
+		exposeTLSSpecs stringSlice
+		proxyRaw       string
+		proxyUser      string
+		proxyPass      string
+		exitNodeRaw    string
+		listPeers      bool
+		rewriteOrigin  bool
+		preserveHost   bool
+		privateMode    bool
+		verbose        bool
 	)
 
 	fs.StringVar(&hostname, "hostname", "", "Tailscale node name for this userspace bridge (default: <host>-taildock, or 'taildock' with -private)")
 	fs.StringVar(&stateDir, "state-dir", defaultStateDir(getenv, userConfigDir), "Directory to persist Tailscale login state")
 	fs.Var(&httpSpecs, "http", "HTTP/HTTPS+WebSocket reverse proxy: [localPort=]http(s)://tailnet-host[:port] (repeatable)")
 	fs.Var(&tcpSpecs, "tcp", "Raw TCP port forward: localPort=tailnet-host:port (repeatable)")
-	fs.StringVar(&proxyRaw, "proxy", "", "Local HTTP/HTTPS proxy address (e.g. 127.0.0.1:1055)")
-	fs.BoolVar(&listPeers, "peers", false, "Print reachable tailnet peers after connecting (exits immediately if no forwards/proxy are set)")
+	fs.Var(&exposeSpecs, "expose", "Expose a local service onto the tailnet over TCP: [remotePort=]target (default target host 127.0.0.1, repeatable)")
+	fs.Var(&exposeTLSSpecs, "expose-tls", "Expose a local service onto the tailnet with Tailscale HTTPS TLS: [remotePort=]target (default target host 127.0.0.1, repeatable)")
+	fs.StringVar(&proxyRaw, "proxy", "", "Local combined SOCKS5 + HTTP/HTTPS proxy address (e.g. 127.0.0.1:1055)")
+	fs.StringVar(&proxyUser, "proxy-user", "", "Optional username for SOCKS5 and HTTP proxy authentication (requires -proxy-pass)")
+	fs.StringVar(&proxyPass, "proxy-pass", "", "Optional password for SOCKS5 and HTTP proxy authentication (requires -proxy-user)")
+	fs.StringVar(&exitNodeRaw, "exit-node", "", "Route outbound traffic through a tailnet exit node (peer IP, MagicDNS name, hostname, or auto:any; pass \"\" to clear)")
+	fs.BoolVar(&listPeers, "peers", false, "Print reachable tailnet peers after connecting (exits immediately if no forwards/expose/proxy are set)")
 	fs.BoolVar(&rewriteOrigin, "rewrite-origin", true, "Rewrite Origin header on -http reverse proxies to match upstream")
+	fs.BoolVar(&preserveHost, "preserve-host", false, "Preserve incoming Host header on -http reverse proxies instead of rewriting it to the upstream host")
 	fs.BoolVar(&privateMode, "private", false, "Privacy / relay-only mode: force DERP relays, omit LAN IPs, disable UPnP/NAT-PMP, scrub host metadata")
 	fs.BoolVar(&verbose, "verbose", false, "Print verbose tsnet debug logs")
 
@@ -191,9 +218,13 @@ func parseFlagsWithEnv(
 		fmt.Fprintf(out, "Examples:\n")
 		fmt.Fprintf(out, "  taildock -peers\n")
 		fmt.Fprintf(out, "  taildock -http 3774=http://friend-host:3773\n")
-		fmt.Fprintf(out, "  taildock -http 3774=https://friend-host.tailxxxx.ts.net\n")
+		fmt.Fprintf(out, "  taildock -preserve-host -http 3774=https://friend-host.tailxxxx.ts.net\n")
 		fmt.Fprintf(out, "  taildock -tcp 2222=100.x.y.z:22\n")
 		fmt.Fprintf(out, "  taildock -proxy 127.0.0.1:1055\n")
+		fmt.Fprintf(out, "  taildock -proxy 127.0.0.1:1055 -proxy-user alice -proxy-pass secret\n")
+		fmt.Fprintf(out, "  taildock -expose 8080=127.0.0.1:3000\n")
+		fmt.Fprintf(out, "  taildock -expose-tls 443=127.0.0.1:3000\n")
+		fmt.Fprintf(out, "  taildock -exit-node home-exit -proxy 127.0.0.1:1055\n")
 		fmt.Fprintf(out, "  taildock -private -http 3774=https://friend-host.tailxxxx.ts.net\n\n")
 		fs.PrintDefaults()
 	}
@@ -206,9 +237,19 @@ func parseFlagsWithEnv(
 	}
 
 	hostnameExplicit := false
+	exitNodeExplicit := false
+	proxyUserExplicit := false
+	proxyPassExplicit := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "hostname" {
+		switch f.Name {
+		case "hostname":
 			hostnameExplicit = true
+		case "exit-node":
+			exitNodeExplicit = true
+		case "proxy-user":
+			proxyUserExplicit = true
+		case "proxy-pass":
+			proxyPassExplicit = true
 		}
 	})
 
@@ -228,17 +269,25 @@ func parseFlagsWithEnv(
 		return nil, errors.New("invalid -state-dir: must not be empty")
 	}
 
+	exitNode := strings.TrimSpace(exitNodeRaw)
+	if exitNodeExplicit && exitNodeRaw != "" && exitNode == "" {
+		return nil, errors.New("invalid -exit-node: must not be whitespace-only (pass \"\" to clear)")
+	}
+
 	cfg := &Config{
 		Hostname:         hostname,
 		HostnameExplicit: hostnameExplicit,
 		StateDir:         stateDir,
+		ExitNode:         exitNode,
+		ExitNodeExplicit: exitNodeExplicit,
 		ListPeers:        listPeers,
 		RewriteOrigin:    rewriteOrigin,
+		PreserveHost:     preserveHost,
 		Private:          privateMode,
 		Verbose:          verbose,
 	}
 
-	if len(httpSpecs) == 0 && len(tcpSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !listPeers {
+	if len(httpSpecs) == 0 && len(tcpSpecs) == 0 && len(exposeSpecs) == 0 && len(exposeTLSSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !listPeers {
 		proxyRaw = DefaultProxyAddr
 	}
 
@@ -299,6 +348,39 @@ func parseFlagsWithEnv(
 		cfg.TCPForwards = append(cfg.TCPForwards, fwd)
 	}
 
+	seenExposePorts := make(map[string]string)
+	registerExpose := func(kind string, exp ExposeForward) error {
+		if prev, exists := seenExposePorts[exp.RemotePort]; exists {
+			return fmt.Errorf("duplicate tailnet expose port %s (already used by %s)", exp.RemotePort, prev)
+		}
+		seenExposePorts[exp.RemotePort] = kind
+		if exp.TargetNonLoopback {
+			cfg.Warnings = append(cfg.Warnings, NonLoopbackExposeWarning(kind, exp.TargetAddr))
+		}
+		cfg.ExposeForwards = append(cfg.ExposeForwards, exp)
+		return nil
+	}
+
+	for _, spec := range exposeSpecs {
+		exp, err := ParseExposeMapping(spec, false)
+		if err != nil {
+			return nil, fmt.Errorf("invalid -expose %q: %w", spec, err)
+		}
+		if err := registerExpose("-expose", exp); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, spec := range exposeTLSSpecs {
+		exp, err := ParseExposeMapping(spec, true)
+		if err != nil {
+			return nil, fmt.Errorf("invalid -expose-tls %q: %w", spec, err)
+		}
+		if err := registerExpose("-expose-tls", exp); err != nil {
+			return nil, err
+		}
+	}
+
 	if strings.TrimSpace(proxyRaw) != "" {
 		addr, nonLoopback, err := NormalizeListenAddr(proxyRaw)
 		if err != nil {
@@ -314,12 +396,52 @@ func parseFlagsWithEnv(
 		}
 	}
 
+	if err := validateProxyAuth(proxyUser, proxyPass, proxyUserExplicit, proxyPassExplicit, cfg.ProxyAddr != ""); err != nil {
+		return nil, err
+	}
+	cfg.ProxyUser = proxyUser
+	cfg.ProxyPass = proxyPass
+
 	return cfg, nil
+}
+
+func validateProxyAuth(user, pass string, userExplicit, passExplicit, hasProxy bool) error {
+	authRequested := user != "" || pass != "" || userExplicit || passExplicit
+	if !authRequested {
+		return nil
+	}
+	if !hasProxy {
+		return errors.New("-proxy-user and -proxy-pass require an active -proxy listener")
+	}
+	if user == "" || pass == "" {
+		return errors.New("-proxy-user and -proxy-pass must both be non-empty when enabling proxy authentication")
+	}
+	if strings.ContainsRune(user, ':') {
+		return errors.New("invalid -proxy-user: must not contain ':'")
+	}
+	if strings.ContainsAny(user, "\r\n") {
+		return errors.New("invalid -proxy-user: must not contain control characters")
+	}
+	if strings.ContainsAny(pass, "\r\n") {
+		return errors.New("invalid -proxy-pass: must not contain control characters")
+	}
+	if len(user) > 255 {
+		return errors.New("invalid -proxy-user: must not exceed 255 bytes")
+	}
+	if len(pass) > 255 {
+		return errors.New("invalid -proxy-pass: must not exceed 255 bytes")
+	}
+	return nil
 }
 
 // NonLoopbackWarning formats a warning when a listener explicitly binds a non-loopback interface.
 func NonLoopbackWarning(kind, addr string) string {
 	return fmt.Sprintf("WARNING: %s listener %s binds a non-loopback address and exposes tailnet access to your local network", kind, addr)
+}
+
+// NonLoopbackExposeWarning formats a warning when an -expose target is not a loopback address.
+func NonLoopbackExposeWarning(kind, targetAddr string) string {
+	return fmt.Sprintf("WARNING: %s target %s is a non-loopback address and exposes that host to your tailnet", kind, targetAddr)
 }
 
 // NormalizeListenAddr normalizes shorthand ":port" and bare "port" values to
@@ -366,7 +488,7 @@ func canonicalListenKey(host, port string) string {
 
 func isWildcardHost(host string) bool {
 	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.IsUnspecified()
+	return err == nil && ip.Unmap().IsUnspecified()
 }
 
 func addrFamily(host string) string {
@@ -510,6 +632,67 @@ func ParseTCPMapping(spec string) (TCPForward, error) {
 		TargetAddr:  net.JoinHostPort(host, portStr),
 		NonLoopback: nonLoopback,
 	}, nil
+}
+
+// ParseExposeMapping parses and validates an -expose or -expose-tls spec:
+// "[remotePort=]localTarget". Bare ports and ":port" targets default to
+// 127.0.0.1:<port>, and omitting remotePort reuses the target's port.
+func ParseExposeMapping(spec string, useTLS bool) (ExposeForward, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return ExposeForward{}, errors.New("mapping is empty")
+	}
+
+	var remoteRaw, targetRaw string
+	if left, right, hasEq := strings.Cut(spec, "="); hasEq {
+		remoteRaw = strings.TrimSpace(left)
+		targetRaw = strings.TrimSpace(right)
+		if remoteRaw == "" {
+			return ExposeForward{}, fmt.Errorf("missing tailnet remote port in %q", spec)
+		}
+		if targetRaw == "" {
+			return ExposeForward{}, fmt.Errorf("missing local target in %q", spec)
+		}
+	} else {
+		targetRaw = spec
+	}
+
+	targetAddr, targetPort, nonLoopback, err := normalizeExposeTarget(targetRaw)
+	if err != nil {
+		return ExposeForward{}, err
+	}
+
+	remotePort := targetPort
+	if remoteRaw != "" {
+		p := strings.TrimPrefix(remoteRaw, ":")
+		if strings.Contains(p, ":") {
+			return ExposeForward{}, fmt.Errorf("invalid tailnet remote port %q: must be a port number without host", remoteRaw)
+		}
+		remotePort, err = normalizePort(p, false)
+		if err != nil {
+			return ExposeForward{}, fmt.Errorf("invalid tailnet remote port %q: %w", remoteRaw, err)
+		}
+	}
+
+	return ExposeForward{
+		RemotePort:        remotePort,
+		ListenAddr:        ":" + remotePort,
+		TargetAddr:        targetAddr,
+		TLS:               useTLS,
+		TargetNonLoopback: nonLoopback,
+	}, nil
+}
+
+func normalizeExposeTarget(raw string) (addr, port string, nonLoopback bool, err error) {
+	addr, nonLoopback, err = NormalizeListenAddr(raw)
+	if err != nil {
+		return "", "", false, err
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "0" || isWildcardHost(host) {
+		return "", "", false, fmt.Errorf("invalid expose target %q: specify a host and nonzero port", raw)
+	}
+	return addr, port, nonLoopback, nil
 }
 
 // PreBind binds every local TCP listener declared in cfg before tsnet starts.

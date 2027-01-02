@@ -21,6 +21,7 @@ type HTTPOptions struct {
 	TargetURL       *url.URL
 	Transport       http.RoundTripper
 	RewriteOrigin   bool
+	PreserveHost    bool
 	NonLoopback     bool
 	ShutdownTimeout time.Duration
 	Logf            func(format string, args ...any)
@@ -62,7 +63,15 @@ func newHTTPHandlerWithTracker(opts HTTPOptions, tracker *ConnTracker) http.Hand
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(targetURL)
-			pr.Out.Host = targetURL.Host
+			if opts.PreserveHost {
+				if pr.In.Host != "" {
+					pr.Out.Host = pr.In.Host
+				} else {
+					pr.Out.Host = opts.ListenAddr
+				}
+			} else {
+				pr.Out.Host = targetURL.Host
+			}
 			if opts.RewriteOrigin {
 				inOrigin := pr.In.Header.Get("Origin")
 				if inOrigin != "" && originMatchesRequest(inOrigin, "http", pr.In.Host, opts.ListenAddr) {
@@ -80,6 +89,15 @@ func newHTTPHandlerWithTracker(opts HTTPOptions, tracker *ConnTracker) http.Hand
 			if loc := resp.Header.Get("Location"); loc != "" {
 				if rewritten, changed := RewriteLocation(loc, targetURL, orig.scheme, orig.host); changed {
 					resp.Header.Set("Location", rewritten)
+				} else if opts.PreserveHost {
+					preservedTarget := &url.URL{
+						Scheme: targetURL.Scheme,
+						Host:   orig.host,
+						Path:   targetURL.Path,
+					}
+					if rewritten, changed := RewriteLocation(loc, preservedTarget, orig.scheme, orig.host); changed {
+						resp.Header.Set("Location", rewritten)
+					}
 				}
 			}
 			RewriteSetCookiesWithPath(resp.Header, targetURL.Scheme, targetPathPrefix, orig.scheme, orig.host)
