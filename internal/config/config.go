@@ -22,6 +22,9 @@ const (
 	// DefaultProxyAddr is used when no -http, -tcp, -proxy, or -peers mode is requested.
 	DefaultProxyAddr = "127.0.0.1:1055"
 
+	// DefaultUIPort is the default localhost port for the opt-in -ui control server.
+	DefaultUIPort = 8282
+
 	// DefaultPrivateHostname is used when -private is enabled and -hostname is not explicitly provided.
 	DefaultPrivateHostname = "taildock"
 )
@@ -53,6 +56,7 @@ type ExposeForward struct {
 // Config holds the parsed and validated CLI configuration.
 type Config struct {
 	ConfigPath       string
+	SaveConfigPath   string
 	ProfileName      string
 	Hostname         string
 	HostnameExplicit bool
@@ -68,6 +72,9 @@ type Config struct {
 	ExitNodeExplicit bool
 	ListPeers        bool
 	PingTarget       string
+	UI               bool
+	UIPort           int
+	UIListenAddr     string
 	RewriteOrigin    bool
 	PreserveHost     bool
 	Private          bool
@@ -86,6 +93,7 @@ type BoundListeners struct {
 	HTTP  []net.Listener
 	TCP   []net.Listener
 	Proxy net.Listener
+	UI    net.Listener
 }
 
 // CloseAll closes every non-nil listener held by the set.
@@ -108,6 +116,10 @@ func (b *BoundListeners) CloseAll() {
 	if b.Proxy != nil {
 		_ = b.Proxy.Close()
 		b.Proxy = nil
+	}
+	if b.UI != nil {
+		_ = b.UI.Close()
+		b.UI = nil
 	}
 }
 
@@ -197,6 +209,8 @@ func parseFlagsWithEnv(
 		exitNodeRaw    string
 		listPeers      bool
 		pingTargetRaw  string
+		uiMode         bool
+		uiPort         int
 		rewriteOrigin  bool
 		preserveHost   bool
 		privateMode    bool
@@ -218,6 +232,8 @@ func parseFlagsWithEnv(
 	fs.StringVar(&exitNodeRaw, "exit-node", "", "Route outbound traffic through a tailnet exit node (peer IP, MagicDNS name, hostname, or auto:any; pass \"\" to clear)")
 	fs.BoolVar(&listPeers, "peers", false, "Print reachable tailnet peers with OS, route, and shared status (exits immediately if no listeners are requested)")
 	fs.StringVar(&pingTargetRaw, "ping", "", "Ping a tailnet peer by IP, MagicDNS name, or hostname and report direct/DERP latency (exits immediately if no listeners are requested)")
+	fs.BoolVar(&uiMode, "ui", false, "Start the localhost control API on 127.0.0.1:<ui-port> for live tunnel management (opt-in; disables implicit default proxy)")
+	fs.IntVar(&uiPort, "ui-port", DefaultUIPort, "Loopback port for the -ui control server on 127.0.0.1 (0 picks an ephemeral port)")
 	fs.BoolVar(&rewriteOrigin, "rewrite-origin", true, "Rewrite Origin header on -http reverse proxies to match upstream")
 	fs.BoolVar(&preserveHost, "preserve-host", false, "Preserve incoming Host header on -http reverse proxies instead of rewriting it to the upstream host")
 	fs.BoolVar(&privateMode, "private", false, "Privacy / relay-only mode: force DERP relays, omit LAN IPs, disable UPnP/NAT-PMP, scrub host metadata")
@@ -263,7 +279,11 @@ func parseFlagsWithEnv(
 		}
 	}
 
-	loadedConfigPath, activeProfileName, activeProfile, err := resolveProfile(
+	if uiPort < 0 || uiPort > 65535 {
+		return nil, fmt.Errorf("invalid -ui-port %d: port out of range (0-65535)", uiPort)
+	}
+
+	loadedConfigPath, saveConfigPath, activeProfileName, activeProfile, err := resolveProfile(
 		setFlags["config"], configPathRaw,
 		setFlags["profile"], profileNameRaw,
 		getenv, userConfigDir,
@@ -368,6 +388,7 @@ func parseFlagsWithEnv(
 
 	cfg := &Config{
 		ConfigPath:       loadedConfigPath,
+		SaveConfigPath:   saveConfigPath,
 		ProfileName:      activeProfileName,
 		Hostname:         hostname,
 		HostnameExplicit: hostnameExplicit,
@@ -376,14 +397,19 @@ func parseFlagsWithEnv(
 		ExitNodeExplicit: exitNodeExplicit,
 		ListPeers:        listPeers,
 		PingTarget:       pingTarget,
+		UI:               uiMode,
+		UIPort:           uiPort,
 		RewriteOrigin:    rewriteOrigin,
 		PreserveHost:     preserveHost,
 		Private:          privateMode,
 		OpenBrowser:      openBrowser,
 		Verbose:          verbose,
 	}
+	if uiMode {
+		cfg.UIListenAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(uiPort))
+	}
 
-	if !proxyExplicit && len(httpSpecs) == 0 && len(tcpSpecs) == 0 && len(exposeSpecs) == 0 && len(exposeTLSSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !diagMode {
+	if !proxyExplicit && len(httpSpecs) == 0 && len(tcpSpecs) == 0 && len(exposeSpecs) == 0 && len(exposeTLSSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !diagMode && !uiMode {
 		proxyRaw = DefaultProxyAddr
 	}
 
@@ -414,6 +440,12 @@ func parseFlagsWithEnv(
 		seenAddrs[key] = kind
 		seenPortsByFamily[famPort] = kind
 		return nil
+	}
+
+	if cfg.UI {
+		if err := registerAddr("-ui", cfg.UIListenAddr); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, spec := range httpSpecs {
@@ -492,7 +524,7 @@ func parseFlagsWithEnv(
 		}
 	}
 
-	if err := validateProxyAuth(proxyUser, proxyPass, cfg.ProxyAddr != ""); err != nil {
+	if err := ValidateProxyAuth(proxyUser, proxyPass, cfg.ProxyAddr != ""); err != nil {
 		return nil, err
 	}
 	cfg.ProxyUser = proxyUser
@@ -506,12 +538,12 @@ func resolveProfile(
 	profileExplicit bool, profileNameRaw string,
 	getenv func(string) string,
 	userConfigDir func() (string, error),
-) (configPath, profileName string, profile *Profile, err error) {
+) (configPath, saveConfigPath, profileName string, profile *Profile, err error) {
 	if configExplicit && configPathRaw != "" && strings.TrimSpace(configPathRaw) == "" {
-		return "", "", nil, errors.New(`invalid -config: must not be whitespace-only (pass "" to disable)`)
+		return "", "", "", nil, errors.New(`invalid -config: must not be whitespace-only (pass "" to disable)`)
 	}
 	if profileExplicit && profileNameRaw != "" && strings.TrimSpace(profileNameRaw) == "" {
-		return "", "", nil, errors.New(`invalid -profile: must not be whitespace-only (pass "" to disable)`)
+		return "", "", "", nil, errors.New(`invalid -profile: must not be whitespace-only (pass "" to disable)`)
 	}
 
 	cfgPath := strings.TrimSpace(configPathRaw)
@@ -520,30 +552,30 @@ func resolveProfile(
 	// Explicitly disabled config loading via -config "".
 	if configExplicit && cfgPath == "" {
 		if profName != "" {
-			return "", "", nil, fmt.Errorf("profile %q cannot be loaded when -config is empty", profName)
+			return "", "", "", nil, fmt.Errorf("profile %q cannot be loaded when -config is empty", profName)
 		}
-		return "", "", nil, nil
+		return "", "", "", nil, nil
 	}
 
 	if !configExplicit {
-		if profileExplicit && profName == "" {
-			return "", "", nil, nil
-		}
 		cfgPath = defaultConfigPath(getenv, userConfigDir)
+		if profileExplicit && profName == "" {
+			return "", cfgPath, "", nil, nil
+		}
 		if cfgPath == "" {
 			if profName != "" {
-				return "", "", nil, fmt.Errorf("profile %q requested, but no user config directory is available (specify -config)", profName)
+				return "", "", "", nil, fmt.Errorf("profile %q requested, but no user config directory is available (specify -config)", profName)
 			}
-			return "", "", nil, nil
+			return "", "", "", nil, nil
 		}
 	}
 
 	cf, err := LoadConfigFile(cfgPath)
 	if err != nil {
 		if !configExplicit && profName == "" && errors.Is(err, os.ErrNotExist) {
-			return "", "", nil, nil
+			return "", cfgPath, "", nil, nil
 		}
-		return "", "", nil, err
+		return "", "", "", nil, err
 	}
 
 	selected := cf.Default
@@ -551,16 +583,17 @@ func resolveProfile(
 		selected = profName
 	}
 	if selected == "" {
-		return cfgPath, "", nil, nil
+		return cfgPath, cfgPath, "", nil, nil
 	}
 	p, err := lookupProfile(cf, selected)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("config %s: %w", cfgPath, err)
+		return "", "", "", nil, fmt.Errorf("config %s: %w", cfgPath, err)
 	}
-	return cfgPath, selected, &p, nil
+	return cfgPath, cfgPath, selected, &p, nil
 }
 
-func validateProxyAuth(user, pass string, hasProxy bool) error {
+// ValidateProxyAuth validates optional SOCKS5/HTTP proxy credentials.
+func ValidateProxyAuth(user, pass string, hasProxy bool) error {
 	authRequested := user != "" || pass != ""
 	if !authRequested {
 		return nil
@@ -629,6 +662,24 @@ func NormalizeListenAddr(raw string) (addr string, nonLoopback bool, err error) 
 	}
 
 	return net.JoinHostPort(host, portNorm), !isLoopbackHost(host), nil
+}
+
+// ListenAddrsConflict reports whether two normalized local listen addresses
+// would conflict on the same interface/port or via a wildcard bind on the same
+// IP family and port. Ephemeral ":0" addresses never statically conflict.
+func ListenAddrsConflict(a, b string) bool {
+	hostA, portA, errA := net.SplitHostPort(a)
+	hostB, portB, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil || portA == "0" || portB == "0" || portA != portB {
+		return false
+	}
+	if canonicalListenKey(hostA, portA) == canonicalListenKey(hostB, portB) {
+		return true
+	}
+	if addrFamily(hostA) == addrFamily(hostB) && (isWildcardHost(hostA) || isWildcardHost(hostB)) {
+		return true
+	}
+	return false
 }
 
 func canonicalListenKey(host, port string) string {
@@ -867,7 +918,7 @@ func PreBind(cfg *Config, listenFn func(network, address string) (net.Listener, 
 			bound.CloseAll()
 			return nil, fmt.Errorf("pre-bind -http %s: %w", fwd.ListenAddr, err)
 		}
-		if err := verifyLoopbackBind(ln, fwd.NonLoopback, "-http", fwd.ListenAddr); err != nil {
+		if err := VerifyLoopbackBind(ln, fwd.NonLoopback, "-http", fwd.ListenAddr); err != nil {
 			_ = ln.Close()
 			bound.CloseAll()
 			return nil, err
@@ -881,7 +932,7 @@ func PreBind(cfg *Config, listenFn func(network, address string) (net.Listener, 
 			bound.CloseAll()
 			return nil, fmt.Errorf("pre-bind -tcp %s: %w", fwd.ListenAddr, err)
 		}
-		if err := verifyLoopbackBind(ln, fwd.NonLoopback, "-tcp", fwd.ListenAddr); err != nil {
+		if err := VerifyLoopbackBind(ln, fwd.NonLoopback, "-tcp", fwd.ListenAddr); err != nil {
 			_ = ln.Close()
 			bound.CloseAll()
 			return nil, err
@@ -895,7 +946,7 @@ func PreBind(cfg *Config, listenFn func(network, address string) (net.Listener, 
 			bound.CloseAll()
 			return nil, fmt.Errorf("pre-bind -proxy %s: %w", cfg.ProxyAddr, err)
 		}
-		if err := verifyLoopbackBind(ln, cfg.ProxyNonLoopback, "-proxy", cfg.ProxyAddr); err != nil {
+		if err := VerifyLoopbackBind(ln, cfg.ProxyNonLoopback, "-proxy", cfg.ProxyAddr); err != nil {
 			_ = ln.Close()
 			bound.CloseAll()
 			return nil, err
@@ -903,10 +954,41 @@ func PreBind(cfg *Config, listenFn func(network, address string) (net.Listener, 
 		bound.Proxy = ln
 	}
 
+	if cfg.UI {
+		ln, err := listenFn("tcp4", cfg.UIListenAddr)
+		if err != nil {
+			bound.CloseAll()
+			return nil, fmt.Errorf("pre-bind -ui %s: %w", cfg.UIListenAddr, err)
+		}
+		if err := VerifyIPv4LoopbackBind(ln, "-ui", cfg.UIListenAddr); err != nil {
+			_ = ln.Close()
+			bound.CloseAll()
+			return nil, err
+		}
+		bound.UI = ln
+	}
+
 	return bound, nil
 }
 
-func verifyLoopbackBind(ln net.Listener, allowNonLoopback bool, kind, configuredAddr string) error {
+// VerifyIPv4LoopbackBind ensures a bound listener resolved strictly to IPv4
+// 127.0.0.1 (required for the localhost control API).
+func VerifyIPv4LoopbackBind(ln net.Listener, kind, configuredAddr string) error {
+	if ln == nil {
+		return nil
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr.IP == nil {
+		return fmt.Errorf("pre-bind %s %s did not resolve to an IPv4 loopback TCP address", kind, configuredAddr)
+	}
+	ip4 := tcpAddr.IP.To4()
+	if ip4 == nil || !ip4.Equal(net.IPv4(127, 0, 0, 1)) {
+		return fmt.Errorf("pre-bind %s %s resolved to %s; control listener must bind strictly to 127.0.0.1", kind, configuredAddr, tcpAddr.String())
+	}
+	return nil
+}
+
+func VerifyLoopbackBind(ln net.Listener, allowNonLoopback bool, kind, configuredAddr string) error {
 	if allowNonLoopback || ln == nil {
 		return nil
 	}

@@ -34,6 +34,8 @@ type Options struct {
 	ShutdownTimeout      time.Duration
 	AllowLoopbackTargets bool
 	Logf                 func(format string, args ...any)
+	Metrics              *forward.Metrics
+	OnEvent              forward.EventHook
 }
 
 // standardHopByHopHeaders lists RFC 9110 §7.6.1 and legacy proxy hop-by-hop headers.
@@ -63,7 +65,18 @@ func NewHandler(opts Options, tracker *forward.ConnTracker) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opts.Metrics != nil {
+			opts.Metrics.ActiveConns.Add(1)
+			opts.Metrics.TotalConns.Add(1)
+			defer opts.Metrics.ActiveConns.Add(-1)
+		}
 		if !checkHTTPProxyAuth(r, opts) {
+			if opts.Metrics != nil {
+				opts.Metrics.ErrorCount.Add(1)
+			}
+			if opts.OnEvent != nil {
+				opts.OnEvent("warn", "error", "HTTP proxy authentication rejected")
+			}
 			w.Header().Set("Proxy-Authenticate", `Basic realm="taildock"`)
 			http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
 			return
@@ -119,9 +132,9 @@ func Serve(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts Option
 	}
 
 	tracker := forward.NewConnTracker()
-	muxLn := &muxAcceptListener{Listener: forward.NewTrackedListener(ln, tracker), ctx: ctx, logf: logf}
+	muxLn := &muxAcceptListener{Listener: forward.NewTrackedListenerWithMetrics(ln, tracker, opts.Metrics), ctx: ctx, logf: logf, metrics: opts.Metrics, onEvent: opts.OnEvent}
 	socksLn, httpLn := proxymux.SplitSOCKSAndHTTP(muxLn)
-	socksTrackedLn := &socksTrackedListener{Listener: socksLn, tracker: tracker, needAuth: opts.Username != "" || opts.Password != ""}
+	socksTrackedLn := &socksTrackedListener{Listener: socksLn, tracker: tracker, metrics: opts.Metrics, needAuth: opts.Username != "" || opts.Password != ""}
 	socksSrv := newSOCKS5Server(ctx, opts, dialTimeout, tracker, logf)
 
 	httpSrv := &http.Server{
@@ -206,20 +219,38 @@ func isLoopbackOrUnspecified(host string) bool {
 func handleConnect(w http.ResponseWriter, r *http.Request, opts Options, dialTimeout time.Duration, tracker *forward.ConnTracker) {
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil || host == "" || port == "" {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
+		if opts.OnEvent != nil {
+			opts.OnEvent("warn", "error", "CONNECT rejected: invalid target")
+		}
 		http.Error(w, fmt.Sprintf("invalid CONNECT target %q", r.Host), http.StatusBadRequest)
 		return
 	}
 	if err := validateTargetHostPort(host, port, opts); err != nil {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
+		if opts.OnEvent != nil {
+			opts.OnEvent("warn", "error", fmt.Sprintf("CONNECT %s blocked: %v", r.Host, err))
+		}
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	if opts.Dialer == nil {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
 		http.Error(w, "proxy dialer is not configured", http.StatusBadGateway)
 		return
 	}
 
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
 		http.Error(w, "hijacking not supported", http.StatusInternalServerError)
 		return
 	}
@@ -228,8 +259,17 @@ func handleConnect(w http.ResponseWriter, r *http.Request, opts Options, dialTim
 	defer cancel()
 	remoteConn, err := opts.Dialer.Dial(dialCtx, "tcp", r.Host)
 	if err != nil {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
+		if opts.OnEvent != nil {
+			opts.OnEvent("error", "error", fmt.Sprintf("CONNECT %s failed: %v", r.Host, err))
+		}
 		http.Error(w, fmt.Sprintf("dial %s failed: %v", r.Host, err), http.StatusBadGateway)
 		return
+	}
+	if opts.OnEvent != nil {
+		opts.OnEvent("info", "traffic", fmt.Sprintf("CONNECT %s", r.Host))
 	}
 
 	if !tracker.BeginHandler() {
@@ -273,6 +313,12 @@ func handleConnect(w http.ResponseWriter, r *http.Request, opts Options, dialTim
 
 func handlePlainHTTP(w http.ResponseWriter, r *http.Request, opts Options, tracker *forward.ConnTracker) {
 	if r.URL == nil || r.URL.Host == "" || (r.URL.Scheme != "http" && r.URL.Scheme != "https") {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
+		if opts.OnEvent != nil {
+			opts.OnEvent("warn", "error", "HTTP proxy rejected: invalid request URL")
+		}
 		http.Error(w, "invalid proxy request URL", http.StatusBadRequest)
 		return
 	}
@@ -286,6 +332,12 @@ func handlePlainHTTP(w http.ResponseWriter, r *http.Request, opts Options, track
 		}
 	}
 	if err := validateTargetHostPort(r.URL.Hostname(), targetPort, opts); err != nil {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
+		if opts.OnEvent != nil {
+			opts.OnEvent("warn", "error", fmt.Sprintf("HTTP proxy %s blocked: %v", r.URL.Host, err))
+		}
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
@@ -297,8 +349,17 @@ func handlePlainHTTP(w http.ResponseWriter, r *http.Request, opts Options, track
 
 	resp, err := opts.Transport.RoundTrip(outReq)
 	if err != nil {
+		if opts.Metrics != nil {
+			opts.Metrics.ErrorCount.Add(1)
+		}
+		if opts.OnEvent != nil {
+			opts.OnEvent("error", "error", fmt.Sprintf("HTTP proxy %s %s failed: %v", r.Method, r.URL.Host, err))
+		}
 		http.Error(w, fmt.Sprintf("proxy error: %v", err), http.StatusBadGateway)
 		return
+	}
+	if opts.OnEvent != nil {
+		opts.OnEvent("info", "traffic", fmt.Sprintf("HTTP proxy %s %s -> %d", r.Method, r.URL.Host, resp.StatusCode))
 	}
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
