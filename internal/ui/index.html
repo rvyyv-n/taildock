@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>taildock</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><img src="/logo.svg" alt="" width="32" height="32">taildock</div>
+  <nav aria-label="Dashboard" hidden>
+    <button data-view="tunnels" data-icon="route" aria-current="page">Tunnels</button>
+    <button data-view="peers" data-icon="peers">Peers</button>
+    <button data-view="activity" data-icon="activity">Activity</button>
+  </nav>
+  <div class="tools">
+    <button id="save" data-icon="save" hidden>Save profile</button>
+    <button id="theme" class="icon" aria-label="Toggle theme"></button>
+  </div>
+</div></header>
+<main class="wrap">
+  <div id="gate">
+    <img src="/logo.svg" width="56" height="56" alt="">
+    <h1 id="gate-title">Connecting…</h1>
+    <p id="gate-detail">Waiting for the local node.</p>
+    <a id="login" class="primary" target="_blank" rel="noopener noreferrer" hidden>Sign in to Tailscale <span data-icon="external"></span></a>
+    <noscript>Enable JavaScript and reopen the link printed by taildock.</noscript>
+  </div>
+  <div id="workspace" hidden>
+    <p id="warning" class="notice" role="alert" hidden></p>
+    <section class="overview panel" aria-label="Node overview">
+      <div class="node">
+        <div class="status"><strong id="connection"></strong><span id="profile"></span></div>
+        <div class="identity"><h1 id="host"></h1><button id="copy" class="plain" title="Copy node IP"></button></div>
+        <label class="exit"><span data-icon="exit"></span> Exit node <select id="exit" aria-label="Exit node"></select></label>
+      </div>
+      <div class="traffic">
+        <div class="line"><h2>Traffic</h2><span>Last 60 seconds</span></div>
+        <div class="rates"><span data-icon="down">In <b id="in">—</b></span><span data-icon="up">Out <b id="out">—</b></span></div>
+        <svg id="chart" viewBox="0 0 600 64" preserveAspectRatio="none" aria-label="Traffic rates for the last minute" role="img">
+          <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".22"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+          <path class="grid" d="M0 4H600 M0 33H600 M0 62H600"/>
+          <path id="area" fill="url(#fade)"/><path class="trace" id="rx"/><path class="trace" id="tx"/>
+        </svg>
+      </div>
+    </section>
+    <section id="tunnels">
+      <div class="heading"><h2>Tunnels</h2><span id="count"></span><button class="primary" id="add" data-icon="plus">New tunnel</button></div>
+      <div class="panel">
+        <div class="tunnel columns"><span>Protocol</span><span>Listener</span><span>Destination</span><span>Traffic</span><span>Actions</span></div>
+        <div id="rules"></div>
+      </div>
+    </section>
+    <section id="peers" hidden>
+      <div class="heading"><h2>Peers</h2><input type="search" id="search" aria-label="Search peers" placeholder="Search peers"></div>
+      <div class="panel" id="devices"></div>
+    </section>
+    <section id="activity">
+      <div class="heading">
+        <h2 id="log-title">Recent activity</h2>
+        <button id="all" class="plain">View all <span data-icon="arrow"></span></button>
+        <div class="tools" id="filters" hidden>
+          <select id="filter" aria-label="Filter activity"><option value="">All events</option><option value="traffic">Traffic</option><option value="lifecycle">System</option><option value="error">Errors</option></select>
+          <button id="pause">Pause</button>
+        </div>
+      </div>
+      <div class="panel" id="events"></div>
+    </section>
+  </div>
+</main>
+<footer class="wrap">taildock is an independent, unofficial client built on tsnet. Unaffiliated with Tailscale Inc.</footer>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog" aria-labelledby="title">
+  <form id="form" autocomplete="off">
+    <div class="line"><h2 id="title"></h2><button class="icon" type="button" id="close" data-icon="close" aria-label="Close dialog"></button></div>
+    <div id="editor">
+      <label>Protocol<select id="type"><option value="http">HTTP / WebSocket</option><option value="tcp">TCP</option><option value="expose">Share on tailnet</option><option value="proxy">HTTP + SOCKS5 proxy</option></select></label>
+      <label><span id="address-label">Listen address</span><input id="address" required spellcheck="false"></label>
+      <label id="destination">Destination<input id="target" spellcheck="false"></label>
+      <label id="tls-field" class="check"><input type="checkbox" id="tls">Terminate TLS with a tailnet certificate</label>
+      <div id="headers">
+        <label class="check"><input type="checkbox" id="preserve">Preserve Host</label>
+        <label class="check"><input type="checkbox" id="rewrite">Rewrite Origin</label>
+      </div>
+      <div id="auth">
+        <label class="check"><input type="checkbox" id="authenticate">Require authentication</label>
+        <div id="credentials">
+          <label>Username<input id="user" autocomplete="off" spellcheck="false"></label>
+          <label>Password<input id="password" type="password" autocomplete="new-password"></label>
+        </div>
+      </div>
+      <p id="hint"></p>
+      <p class="notice" id="exposure" hidden></p>
+    </div>
+    <label id="name-field">Profile name<input id="name" maxlength="128" spellcheck="false"></label>
+    <p id="detail"></p>
+    <p id="error" class="notice" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" class="plain danger" id="remove" data-icon="trash">Delete</button>
+      <button type="button" id="cancel">Cancel</button>
+      <button class="primary" id="submit">Create tunnel</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

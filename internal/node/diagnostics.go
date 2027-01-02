@@ -32,18 +32,23 @@ const (
 	DefaultPingInterval = 500 * time.Millisecond
 )
 
-// PeerInfo summarizes a tailnet peer for CLI diagnostics output.
+// PeerInfo summarizes a tailnet peer for CLI diagnostics output and control API.
 type PeerInfo struct {
-	Name       string
-	DNS        string
-	IP         string
-	OS         string
-	Online     bool
-	Active     bool
-	DirectAddr string
-	Connection string
-	Shared     bool
-	Sharee     bool
+	ID             string
+	Name           string
+	DNS            string
+	IP             string
+	OS             string
+	Online         bool
+	Active         bool
+	DirectAddr     string
+	Relay          string
+	PeerRelay      string
+	Connection     string
+	Shared         bool
+	Sharee         bool
+	ExitNodeOption bool
+	ExitNode       bool
 }
 
 // ExtractPeers returns sorted peer summaries from a Tailscale status snapshot,
@@ -68,16 +73,21 @@ func ExtractPeers(status *ipnstate.Status) []PeerInfo {
 			directAddr = p.CurAddr
 		}
 		rows = append(rows, PeerInfo{
-			Name:       p.HostName,
-			DNS:        strings.TrimSuffix(p.DNSName, "."),
-			IP:         ip,
-			OS:         p.OS,
-			Online:     p.Online,
-			Active:     p.Active,
-			DirectAddr: directAddr,
-			Connection: peerConnectionStatus(p),
-			Shared:     isSharedFromOtherTailnet(p, ownSuffix),
-			Sharee:     p.ShareeNode,
+			ID:             string(p.ID),
+			Name:           p.HostName,
+			DNS:            strings.TrimSuffix(p.DNSName, "."),
+			IP:             ip,
+			OS:             p.OS,
+			Online:         p.Online,
+			Active:         p.Active,
+			DirectAddr:     directAddr,
+			Relay:          p.Relay,
+			PeerRelay:      p.PeerRelay,
+			Connection:     peerConnectionStatus(p),
+			Shared:         isSharedFromOtherTailnet(p, ownSuffix),
+			Sharee:         p.ShareeNode,
+			ExitNodeOption: p.ExitNodeOption,
+			ExitNode:       p.ExitNode,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool {

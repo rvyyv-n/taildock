@@ -42,7 +42,7 @@ The official Tailscale Windows client requires administrator privileges to insta
 **taildock** embeds Tailscale's open-source [`tsnet`](https://pkg.go.dev/tailscale.com/tsnet) userspace networking stack (WireGuard encryption, NAT traversal, DERP relay fallback, and MagicDNS) inside a single portable Go executable. Run it as a standard user to bridge tailnet web apps, WebSockets, SSH, RDP, and proxies onto `localhost`—with zero system footprint.
 
 > [!NOTE]
-> **v0.3** adds a shared HTTP and SOCKS5 proxy port, tailnet service sharing, exit nodes, saved profiles and connection diagnostics. See the [roadmap](docs/ROADMAP.md) for planned desktop features.
+> **v0.4** adds a local dashboard. Run `taildock -ui` to manage tunnels, check peer latency and select an exit node without restarting the node. See the [roadmap](docs/ROADMAP.md) for planned desktop features.
 
 ## Highlights
 
@@ -223,6 +223,21 @@ Profile keys use the same spelling as the flags, without the leading dash. Use a
 
 Only load files you trust. A profile can share local services with your tailnet. If you store `proxy-user` and `proxy-pass`, the credentials are plaintext. Restrict file access to your account.
 
+### 9. Manage tunnels while the node is running
+
+```sh
+taildock -ui
+taildock -ui -profile work -ui-port 0
+```
+
+Run one command at a time. The first starts the local control server on `127.0.0.1:8282`. The second loads a saved profile and lets the operating system choose an available port. Both honor explicit listener flags and skip the implicit proxy on port 1055. Without `-ui`, the CLI keeps its usual behavior and opens no control port.
+
+Open the exact dashboard link printed by taildock. Use **Sign in to Tailscale** if prompted. Keep the terminal running. Use **Tunnels** to add, edit, start or stop a forward, share or proxy. Open a tunnel’s editor to delete it. **Peers** shows connection paths and offers a ping and a shortcut to a new tunnel. **Activity** keeps the latest 256 events in memory. Pausing the view leaves traffic running.
+
+Treat the complete URL printed in the terminal as a password. The part after `#` contains the session token and changes each time you launch taildock. Anyone with the token and access to the local port can change tunnels and share services. The dashboard removes the fragment from the address bar and holds the token in memory. After a refresh, reopen the full terminal link. Use the printed IPv4 address exactly. A `localhost` alias fails the Host check. Press Ctrl+C to end the session.
+
+Changes take effect immediately. Saving a profile writes the running rules and exit selection, including any proxy credentials in plaintext. Stopped rules stay in memory until you quit. The default profile selection stays unchanged. Use `-profile <name>` to load a newly saved profile. Because HTTP settings are shared within a profile, saving requires matching Preserve Host and Rewrite Origin settings across running HTTP tunnels. Use `-config=` to disable profile access for this run.
+
 <details>
 <summary>All CLI flags &amp; clean uninstall</summary>
 
@@ -239,6 +254,8 @@ Only load files you trust. A profile can share local services with your tailnet.
 | `-preserve-host` | `false` | Keep the incoming Host header on HTTP forwards |
 | `-config` | User config file | Select a JSON profile file |
 | `-profile` | Configured default | Select a named preset |
+| `-ui` | `false` | Enable live control on IPv4 loopback |
+| `-ui-port` | `8282` | Port for `-ui`. Use `0` to choose an available port |
 | `-open` | `false` | Open the sign-in link in your browser |
 | `-peers` | `false` | Show peer OS, sharing and connection status |
 | `-ping` | *(none)* | Check peer latency and connection path by name or IP |
@@ -266,7 +283,8 @@ Remove-Item "$env:LOCALAPPDATA\taildock" -Recurse -Force
 | Local HTTP/WebSocket & TCP port forwarding | Yes | Direct routing |
 | System-wide virtual NIC (`100.x.y.z` everywhere) | No | Yes |
 | Automatic `*.ts.net` browser routing (per-user PAC) | Planned (Phase 4) | Built-in |
-| Embedded localhost dashboard & Windows system tray | Planned (Phases 3–4) | Built-in |
+| Embedded localhost dashboard | Opt in with `-ui` | Built-in |
+| Windows system tray | Planned (Phase 4) | Built-in |
 | Single portable executable (~19 MB) | Yes | No |
 
 ---
@@ -278,7 +296,7 @@ Development is organized into six logical phases (Passes 0–9) in [docs/ROADMAP
 - **Phase 0 — Foundation & Baseline (`v0.1`, Done — Pass 0):** Repository scaffold, v0.1 baseline, slim modular build scripts, ADRs.
 - **Phase 1 — Core Architecture & Hardening (`v0.2`, Done — Passes 1–2):** Modular `internal/` packages, loopback/Host/Origin security guards, fail-fast pre-bind validation, opt-in `-private` relay-only mode, state lockfile, redirect/cookie rewriting, pooled HTTP transport & timeouts, RFC 9110 proxy hygiene, graceful shutdown, and unit tests.
 - **Phase 2 — Power-User Networking, Profiles & Diagnostics (`v0.3`, Done — Passes 3–4):** Dual SOCKS5+HTTP proxy mux, reverse `-expose`, `-exit-node`, `-preserve-host` for DPoP apps, saved JSON profiles (Windows/Linux/macOS), cleaner first-run login/log hygiene + `-open`, and direct-vs-DERP `-peers` & `-ping`.
-- **Phase 3 — Live Control Plane & Embedded Dashboard (`v0.4`, Passes 5–6):** Live runtime tunnel manager, CSRF/DNS-rebinding-hardened localhost JSON API, and embedded web dashboard (`//go:embed`, no Electron).
+- **Phase 3 — Live Control Plane & Embedded Dashboard (`v0.4`, Done — Passes 5–6):** Live runtime tunnel manager, CSRF/DNS-rebinding-hardened localhost JSON API, and embedded web dashboard (`//go:embed`, no Electron).
 - **Phase 4 — Desktop Companion (Windows & Linux) & Optional PAC (`v0.5`, Passes 7–8):** Zero-CGo Windows tray + Linux zero-root autostart (`systemd --user` / XDG) & tray/headless parity, single-instance handoff, and crash-safe per-user PAC routing (`*.ts.net` and `100.64.0.0/10`).
 - **Phase 5 — Cross-Platform CI, Releases & Documentation (`v1.0`, Pass 9):** Automated CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, and complete Windows & Linux user guides.
 

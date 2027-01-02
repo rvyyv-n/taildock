@@ -3,6 +3,7 @@ package forward
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"sync"
@@ -21,6 +22,9 @@ type TCPOptions struct {
 	BackoffInitial   time.Duration
 	BackoffMax       time.Duration
 	Logf             func(format string, args ...any)
+	Metrics          *Metrics
+	OnEvent          EventHook
+	EventLabel       string
 }
 
 // ServeTCP serves a raw TCP forwarder on an already-bound listener, tracking all
@@ -41,6 +45,10 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 	listenAddr := opts.ListenAddr
 	if listenAddr == "" {
 		listenAddr = ln.Addr().String()
+	}
+	eventLabel := opts.EventLabel
+	if eventLabel == "" {
+		eventLabel = "tcp"
 	}
 
 	tracker := NewConnTracker()
@@ -76,13 +84,23 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 				if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 					return
 				}
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
 				logf("tcp accept error (%s): %v", listenAddr, err)
+				if opts.OnEvent != nil {
+					opts.OnEvent("error", "error", fmt.Sprintf("%s accept error (%s): %v", eventLabel, listenAddr, err))
+				}
 				if !backoff.Sleep(ctx) {
 					return
 				}
 				continue
 			}
 			backoff.Reset()
+
+			if opts.Metrics != nil {
+				clientConn = WrapCountingConn(clientConn, opts.Metrics)
+			}
 
 			if !tracker.BeginHandler() {
 				_ = clientConn.Close()
@@ -99,6 +117,11 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 					tracker.Remove(c)
 					_ = c.Close()
 				}()
+				if opts.Metrics != nil {
+					opts.Metrics.ActiveConns.Add(1)
+					opts.Metrics.TotalConns.Add(1)
+					defer opts.Metrics.ActiveConns.Add(-1)
+				}
 
 				// Finish the TLS handshake before connecting to the local service.
 				if hc, ok := c.(interface{ HandshakeContext(context.Context) error }); ok {
@@ -107,7 +130,13 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 					hsCancel()
 					if err != nil {
 						if ctx.Err() == nil {
+							if opts.Metrics != nil {
+								opts.Metrics.ErrorCount.Add(1)
+							}
 							logf("expose TLS handshake (%s -> %s) failed: %v", listenAddr, opts.TargetAddr, err)
+							if opts.OnEvent != nil {
+								opts.OnEvent("error", "error", fmt.Sprintf("%s TLS handshake (%s -> %s) failed: %v", eventLabel, listenAddr, opts.TargetAddr, err))
+							}
 						}
 						return
 					}
@@ -118,7 +147,13 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 				remoteConn, err := opts.Dialer.Dial(dialCtx, "tcp", opts.TargetAddr)
 				if err != nil {
 					if ctx.Err() == nil {
+						if opts.Metrics != nil {
+							opts.Metrics.ErrorCount.Add(1)
+						}
 						logf("tcp dial %s failed: %v", opts.TargetAddr, err)
+						if opts.OnEvent != nil {
+							opts.OnEvent("error", "error", fmt.Sprintf("%s dial %s failed: %v", eventLabel, opts.TargetAddr, err))
+						}
 					}
 					return
 				}
@@ -129,6 +164,9 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 					tracker.Remove(remoteConn)
 					_ = remoteConn.Close()
 				}()
+				if opts.OnEvent != nil {
+					opts.OnEvent("info", "traffic", fmt.Sprintf("%s connect -> %s", eventLabel, opts.TargetAddr))
+				}
 
 				PipeConns(c, remoteConn)
 			}(clientConn)

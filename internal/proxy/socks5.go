@@ -30,6 +30,8 @@ type muxAcceptListener struct {
 	ctx     context.Context
 	backoff forward.AcceptBackoff
 	logf    func(string, ...any)
+	metrics *forward.Metrics
+	onEvent forward.EventHook
 }
 
 func (l *muxAcceptListener) Accept() (net.Conn, error) {
@@ -42,7 +44,13 @@ func (l *muxAcceptListener) Accept() (net.Conn, error) {
 		if l.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 			return nil, err
 		}
+		if l.metrics != nil {
+			l.metrics.ErrorCount.Add(1)
+		}
 		l.logf("proxy accept error (%s): %v", l.Addr(), err)
+		if l.onEvent != nil {
+			l.onEvent("error", "error", fmt.Sprintf("proxy accept error (%s): %v", l.Addr(), err))
+		}
 		if !l.backoff.Sleep(l.ctx) {
 			return nil, net.ErrClosed
 		}
@@ -56,6 +64,7 @@ func (l *muxAcceptListener) Accept() (net.Conn, error) {
 type socksTrackedListener struct {
 	net.Listener
 	tracker  *forward.ConnTracker
+	metrics  *forward.Metrics
 	needAuth bool
 }
 
@@ -68,9 +77,14 @@ func (l *socksTrackedListener) Accept() (net.Conn, error) {
 		_ = c.Close()
 		return nil, net.ErrClosed
 	}
+	if l.metrics != nil {
+		l.metrics.ActiveConns.Add(1)
+		l.metrics.TotalConns.Add(1)
+	}
 	return &tcpOnlySocksConn{
 		Conn:     c,
 		tracker:  l.tracker,
+		metrics:  l.metrics,
 		needAuth: l.needAuth,
 	}, nil
 }
@@ -93,6 +107,7 @@ const (
 type tcpOnlySocksConn struct {
 	net.Conn
 	tracker     *forward.ConnTracker
+	metrics     *forward.Metrics
 	needAuth    bool
 	passthrough atomic.Bool
 	phase       socksHandshakePhase
@@ -143,6 +158,9 @@ func (c *tcpOnlySocksConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		err = c.Conn.Close()
+		if c.metrics != nil {
+			c.metrics.ActiveConns.Add(-1)
+		}
 		c.tracker.EndHandler()
 	})
 	return err
@@ -180,23 +198,50 @@ func newSOCKS5Server(
 		},
 		Dialer: func(_ context.Context, network, addr string) (net.Conn, error) {
 			if network != "tcp" && network != "tcp4" && network != "tcp6" {
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
+				if opts.OnEvent != nil {
+					opts.OnEvent("warn", "error", "SOCKS5 UDP relay rejected")
+				}
 				return nil, errors.New("SOCKS5 UDP relay is not supported")
 			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil || host == "" || port == "" {
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
 				return nil, fmt.Errorf("invalid SOCKS5 target %q", addr)
 			}
 			if err := validateTargetHostPort(host, port, opts); err != nil {
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
+				if opts.OnEvent != nil {
+					opts.OnEvent("warn", "error", fmt.Sprintf("SOCKS5 %s blocked: %v", addr, err))
+				}
 				return nil, err
 			}
 			if opts.Dialer == nil {
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
 				return nil, errors.New("proxy dialer is not configured")
 			}
 			dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 			defer cancel()
 			remoteConn, err := opts.Dialer.Dial(dialCtx, "tcp", addr)
 			if err != nil {
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
+				if opts.OnEvent != nil {
+					opts.OnEvent("error", "error", fmt.Sprintf("SOCKS5 dial %s failed: %v", addr, err))
+				}
 				return nil, err
+			}
+			if opts.OnEvent != nil {
+				opts.OnEvent("info", "traffic", fmt.Sprintf("SOCKS5 connect -> %s", addr))
 			}
 			return tracker.Track(remoteConn)
 		},

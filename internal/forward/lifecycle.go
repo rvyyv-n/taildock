@@ -2,11 +2,89 @@ package forward
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// Metrics tracks live atomic traffic and error counters for a running rule
+// instance without ever acquiring a manager or mutation lock.
+type Metrics struct {
+	ActiveConns atomic.Int64
+	TotalConns  atomic.Int64
+	BytesIn     atomic.Int64
+	BytesOut    atomic.Int64
+	ErrorCount  atomic.Int64
+}
+
+// EventHook receives sanitized, non-sensitive traffic or error events from
+// data-plane workers. Implementations must be concurrency-safe and lock-independent
+// of rule lifecycle mutations.
+type EventHook func(level, category, message string)
+
+// WrapCountingConn wraps c to count bytes read (BytesIn) and written (BytesOut)
+// while preserving TCP half-close (CloseRead/CloseWrite) and forwarding TLS
+// HandshakeContext only when the underlying connection supports it.
+func WrapCountingConn(c net.Conn, metrics *Metrics) net.Conn {
+	if c == nil || metrics == nil {
+		return c
+	}
+	base := countingConn{Conn: c, metrics: metrics}
+	if hc, ok := c.(interface{ HandshakeContext(context.Context) error }); ok {
+		return &countingHandshakeConn{countingConn: base, handshaker: hc}
+	}
+	return &base
+}
+
+type countingConn struct {
+	net.Conn
+	metrics *Metrics
+}
+
+func (c *countingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.metrics.BytesIn.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *countingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.metrics.BytesOut.Add(int64(n))
+	}
+	return n, err
+}
+
+// CloseRead forwards half-close when supported by the underlying connection.
+func (c *countingConn) CloseRead() error {
+	if cr, ok := c.Conn.(interface{ CloseRead() error }); ok {
+		return cr.CloseRead()
+	}
+	return errors.ErrUnsupported
+}
+
+// CloseWrite forwards half-close when supported by the underlying connection.
+func (c *countingConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+type countingHandshakeConn struct {
+	countingConn
+	handshaker interface{ HandshakeContext(context.Context) error }
+}
+
+// HandshakeContext delegates TLS handshake execution to the underlying conn.
+func (c *countingHandshakeConn) HandshakeContext(ctx context.Context) error {
+	return c.handshaker.HandshakeContext(ctx)
+}
 
 // DefaultDialTimeout bounds outbound dials for TCP forwards.
 const DefaultDialTimeout = 15 * time.Second
@@ -114,13 +192,21 @@ func (t *ConnTracker) CloseAll() {
 type TrackedListener struct {
 	net.Listener
 	tracker *ConnTracker
+	metrics *Metrics
 }
 
 // NewTrackedListener wraps ln with connection tracking via tracker.
 func NewTrackedListener(ln net.Listener, tracker *ConnTracker) *TrackedListener {
+	return NewTrackedListenerWithMetrics(ln, tracker, nil)
+}
+
+// NewTrackedListenerWithMetrics wraps ln with connection tracking and optional
+// atomic byte counters on every accepted connection.
+func NewTrackedListenerWithMetrics(ln net.Listener, tracker *ConnTracker, metrics *Metrics) *TrackedListener {
 	return &TrackedListener{
 		Listener: ln,
 		tracker:  tracker,
+		metrics:  metrics,
 	}
 }
 
@@ -129,6 +215,9 @@ func (l *TrackedListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err != nil {
 		return nil, err
+	}
+	if l.metrics != nil {
+		c = WrapCountingConn(c, l.metrics)
 	}
 	return l.tracker.Track(c)
 }

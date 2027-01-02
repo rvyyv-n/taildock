@@ -13,7 +13,14 @@ import (
 	"strings"
 )
 
-const maxConfigFileBytes = 1 << 20 // 1 MiB safety limit for config.json
+const (
+	maxConfigFileBytes   = 1 << 20 // 1 MiB safety limit for config.json
+	maxProfileNameLength = 128
+)
+
+// ErrProfileExists is returned when saving a new named profile would overwrite
+// a different profile that already exists in config.json.
+var ErrProfileExists = errors.New("profile already exists")
 
 // ConfigFile represents the strict JSON structure of taildock's config file:
 //
@@ -294,4 +301,334 @@ func lookupProfile(cf *ConfigFile, name string) (Profile, error) {
 	}
 	sort.Strings(names)
 	return Profile{}, fmt.Errorf("profile %q not found (available profiles: %s)", name, strings.Join(names, ", "))
+}
+
+// ProfileSnapshot holds the live-managed rule and exit-node state written to a
+// named profile on explicit save. Unrelated profile fields are preserved.
+type ProfileSnapshot struct {
+	PreserveHost, RewriteOrigin *bool
+	HTTP                        []string
+	TCP                         []string
+	Expose                      []string
+	ExposeTLS                   []string
+	Proxy                       string // empty stores explicit "proxy": "" so default proxy stays disabled
+	ProxyUser                   string
+	ProxyPass                   string
+	ExitNode                    string
+}
+
+// SaveProfileOptions configures SaveProfile.
+type SaveProfileOptions struct {
+	Path          string
+	ActiveProfile string
+	TargetProfile string // empty updates ActiveProfile
+	Snapshot      ProfileSnapshot
+}
+
+// SaveProfileResult summarizes a completed profile save.
+type SaveProfileResult struct {
+	Profile string
+	Created bool
+}
+
+// ValidateProfileName checks that a profile name is non-empty, has no leading
+// or trailing whitespace or control characters, and is within length limits.
+func ValidateProfileName(name string) error {
+	if strings.TrimSpace(name) == "" || name != strings.TrimSpace(name) {
+		return errors.New("profile name must not be empty or have leading/trailing whitespace")
+	}
+	if len(name) > maxProfileNameLength {
+		return fmt.Errorf("profile name must not exceed %d bytes", maxProfileNameLength)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("profile name must not contain control characters")
+		}
+	}
+	return nil
+}
+
+// ValidateProfile checks that a Profile's saved rule specs, ports, and proxy
+// credentials satisfy CLI validation rules before writing to disk.
+func ValidateProfile(p Profile) error {
+	if p.Hostname != nil && strings.TrimSpace(*p.Hostname) == "" {
+		return errors.New("invalid hostname: must not be empty")
+	}
+	if p.StateDir != nil && strings.TrimSpace(*p.StateDir) == "" {
+		return errors.New("invalid state-dir: must not be empty")
+	}
+	if p.ExitNode != nil && *p.ExitNode != "" && strings.TrimSpace(*p.ExitNode) == "" {
+		return errors.New("invalid exit-node: must not be whitespace-only")
+	}
+
+	var localAddrs []string
+	addLocal := func(kind, addr string) error {
+		for _, prev := range localAddrs {
+			if ListenAddrsConflict(prev, addr) {
+				return fmt.Errorf("listen address %s conflicts with another saved listener on %s", addr, prev)
+			}
+		}
+		localAddrs = append(localAddrs, addr)
+		return nil
+	}
+
+	if p.HTTP != nil {
+		for _, spec := range *p.HTTP {
+			fwd, err := ParseHTTPMapping(spec, DefaultHTTPListenAddr)
+			if err != nil {
+				return fmt.Errorf("invalid http %q: %w", spec, err)
+			}
+			if err := addLocal("http", fwd.ListenAddr); err != nil {
+				return err
+			}
+		}
+	}
+	if p.TCP != nil {
+		for _, spec := range *p.TCP {
+			fwd, err := ParseTCPMapping(spec)
+			if err != nil {
+				return fmt.Errorf("invalid tcp %q: %w", spec, err)
+			}
+			if err := addLocal("tcp", fwd.ListenAddr); err != nil {
+				return err
+			}
+		}
+	}
+
+	seenExpose := make(map[string]bool)
+	if p.Expose != nil {
+		for _, spec := range *p.Expose {
+			exp, err := ParseExposeMapping(spec, false)
+			if err != nil {
+				return fmt.Errorf("invalid expose %q: %w", spec, err)
+			}
+			if seenExpose[exp.RemotePort] {
+				return fmt.Errorf("duplicate tailnet expose port %s", exp.RemotePort)
+			}
+			seenExpose[exp.RemotePort] = true
+		}
+	}
+	if p.ExposeTLS != nil {
+		for _, spec := range *p.ExposeTLS {
+			exp, err := ParseExposeMapping(spec, true)
+			if err != nil {
+				return fmt.Errorf("invalid expose-tls %q: %w", spec, err)
+			}
+			if seenExpose[exp.RemotePort] {
+				return fmt.Errorf("duplicate tailnet expose port %s", exp.RemotePort)
+			}
+			seenExpose[exp.RemotePort] = true
+		}
+	}
+
+	hasProxy := false
+	if p.Proxy != nil && *p.Proxy != "" {
+		if strings.TrimSpace(*p.Proxy) == "" {
+			return errors.New("invalid proxy: must not be whitespace-only")
+		}
+		addr, _, err := NormalizeListenAddr(*p.Proxy)
+		if err != nil {
+			return fmt.Errorf("invalid proxy %q: %w", *p.Proxy, err)
+		}
+		if err := addLocal("proxy", addr); err != nil {
+			return err
+		}
+		hasProxy = true
+	}
+
+	var user, pass string
+	if p.ProxyUser != nil {
+		user = *p.ProxyUser
+	}
+	if p.ProxyPass != nil {
+		pass = *p.ProxyPass
+	}
+	if err := ValidateProxyAuth(user, pass, hasProxy); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// ListProfileInfo reads the config file at path (if it exists) and returns its
+// default profile name and sorted profile names without exposing secrets.
+func ListProfileInfo(path string) (defaultName string, names []string, err error) {
+	if path == "" {
+		return "", nil, nil
+	}
+	cf, err := LoadConfigFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil, nil
+		}
+		return "", nil, err
+	}
+	names = make([]string, 0, len(cf.Profiles))
+	for k := range cf.Profiles {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return cf.Default, names, nil
+}
+
+// SaveProfile snapshots running rules and exit-node selection into the active
+// profile or a brand-new named profile, preserving unrelated settings, other
+// profiles, and the default profile. It refuses to silently overwrite a
+// different existing profile, validates the resulting JSON before writing, and
+// replaces the file atomically via a private temp file in the same directory.
+func SaveProfile(opts SaveProfileOptions) (SaveProfileResult, error) {
+	if strings.TrimSpace(opts.Path) == "" {
+		return SaveProfileResult{}, errors.New("config persistence is disabled or unavailable")
+	}
+
+	targetName := opts.TargetProfile
+	if targetName == "" {
+		if opts.ActiveProfile == "" {
+			return SaveProfileResult{}, errors.New("no active profile; specify a profile name to save")
+		}
+		targetName = opts.ActiveProfile
+	}
+	if err := ValidateProfileName(targetName); err != nil {
+		return SaveProfileResult{}, err
+	}
+
+	var cf *ConfigFile
+	loaded, err := LoadConfigFile(opts.Path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return SaveProfileResult{}, err
+		}
+		cf = &ConfigFile{
+			Profiles: make(map[string]Profile),
+		}
+	} else {
+		cf = loaded
+		if cf.Profiles == nil {
+			cf.Profiles = make(map[string]Profile)
+		}
+	}
+
+	existing, exists := cf.Profiles[targetName]
+	if exists && targetName != opts.ActiveProfile {
+		return SaveProfileResult{}, fmt.Errorf("%w: %q", ErrProfileExists, targetName)
+	}
+
+	prof := existing
+	if opts.Snapshot.PreserveHost != nil {
+		prof.PreserveHost = opts.Snapshot.PreserveHost
+	}
+	if opts.Snapshot.RewriteOrigin != nil {
+		prof.RewriteOrigin = opts.Snapshot.RewriteOrigin
+	}
+	if len(opts.Snapshot.HTTP) > 0 {
+		cp := append([]string(nil), opts.Snapshot.HTTP...)
+		prof.HTTP = &cp
+	} else {
+		prof.HTTP = nil
+	}
+	if len(opts.Snapshot.TCP) > 0 {
+		cp := append([]string(nil), opts.Snapshot.TCP...)
+		prof.TCP = &cp
+	} else {
+		prof.TCP = nil
+	}
+	if len(opts.Snapshot.Expose) > 0 {
+		cp := append([]string(nil), opts.Snapshot.Expose...)
+		prof.Expose = &cp
+	} else {
+		prof.Expose = nil
+	}
+	if len(opts.Snapshot.ExposeTLS) > 0 {
+		cp := append([]string(nil), opts.Snapshot.ExposeTLS...)
+		prof.ExposeTLS = &cp
+	} else {
+		prof.ExposeTLS = nil
+	}
+
+	// Always store an explicit proxy value ("" when disabled) so reloading in
+	// headless mode does not re-enable the implicit default proxy.
+	proxyVal := opts.Snapshot.Proxy
+	prof.Proxy = &proxyVal
+	if proxyVal != "" && (opts.Snapshot.ProxyUser != "" || opts.Snapshot.ProxyPass != "") {
+		u := opts.Snapshot.ProxyUser
+		pw := opts.Snapshot.ProxyPass
+		prof.ProxyUser = &u
+		prof.ProxyPass = &pw
+	} else {
+		prof.ProxyUser = nil
+		prof.ProxyPass = nil
+	}
+
+	if exitVal := strings.TrimSpace(opts.Snapshot.ExitNode); exitVal != "" {
+		prof.ExitNode = &exitVal
+	} else {
+		prof.ExitNode = nil
+	}
+
+	if err := ValidateProfile(prof); err != nil {
+		return SaveProfileResult{}, fmt.Errorf("validate profile %q: %w", targetName, err)
+	}
+
+	cf.Profiles[targetName] = prof
+
+	encoded, err := json.MarshalIndent(cf, "", "  ")
+	if err != nil {
+		return SaveProfileResult{}, fmt.Errorf("marshal config: %w", err)
+	}
+	encoded = append(encoded, '\n')
+	if len(encoded) > maxConfigFileBytes {
+		return SaveProfileResult{}, fmt.Errorf("config exceeds maximum size of %d bytes", maxConfigFileBytes)
+	}
+	if _, err := ParseConfigFile(encoded); err != nil {
+		return SaveProfileResult{}, fmt.Errorf("validate encoded config: %w", err)
+	}
+
+	if err := writeFileAtomicallyPrivate(opts.Path, encoded); err != nil {
+		return SaveProfileResult{}, err
+	}
+
+	return SaveProfileResult{
+		Profile: targetName,
+		Created: !exists,
+	}, nil
+}
+
+func writeFileAtomicallyPrivate(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(dir, ".taildock-config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp config file: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp config file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp config file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp config file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replace config file: %w", err)
+	}
+	cleanup = false
+	return nil
 }

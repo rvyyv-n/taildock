@@ -25,6 +25,8 @@ type HTTPOptions struct {
 	NonLoopback     bool
 	ShutdownTimeout time.Duration
 	Logf            func(format string, args ...any)
+	Metrics         *Metrics
+	OnEvent         EventHook
 }
 
 type incomingOriginKey struct{}
@@ -101,10 +103,19 @@ func newHTTPHandlerWithTracker(opts HTTPOptions, tracker *ConnTracker) http.Hand
 				}
 			}
 			RewriteSetCookiesWithPath(resp.Header, targetURL.Scheme, targetPathPrefix, orig.scheme, orig.host)
+			if opts.OnEvent != nil && resp.Request != nil {
+				opts.OnEvent("info", "traffic", fmt.Sprintf("HTTP %s %s -> %d", resp.Request.Method, targetURL.Host, resp.StatusCode))
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			logf("http proxy error (%s -> %s): %v", r.URL.Path, targetURL, err)
+			if opts.Metrics != nil {
+				opts.Metrics.ErrorCount.Add(1)
+			}
+			logf("http proxy error (%s): %v", targetURL.Host, err)
+			if opts.OnEvent != nil {
+				opts.OnEvent("error", "error", fmt.Sprintf("HTTP %s to %s failed", r.Method, targetURL.Host))
+			}
 			http.Error(w, fmt.Sprintf("upstream error: %v", err), http.StatusBadGateway)
 		},
 	}
@@ -112,10 +123,22 @@ func newHTTPHandlerWithTracker(opts HTTPOptions, tracker *ConnTracker) http.Hand
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !opts.NonLoopback {
 			if r.Host != "" && !isLoopbackHostname(extractHostname(r.Host)) {
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
+				if opts.OnEvent != nil {
+					opts.OnEvent("warn", "error", "HTTP request rejected: forbidden host")
+				}
 				http.Error(w, "forbidden host", http.StatusForbidden)
 				return
 			}
 			if inOrigin := r.Header.Get("Origin"); inOrigin != "" && !isLoopbackOrigin(inOrigin) {
+				if opts.Metrics != nil {
+					opts.Metrics.ErrorCount.Add(1)
+				}
+				if opts.OnEvent != nil {
+					opts.OnEvent("warn", "error", "HTTP request rejected: forbidden origin")
+				}
 				http.Error(w, "forbidden origin", http.StatusForbidden)
 				return
 			}
@@ -127,6 +150,12 @@ func newHTTPHandlerWithTracker(opts HTTPOptions, tracker *ConnTracker) http.Hand
 				return
 			}
 			defer tracker.EndHandler()
+		}
+
+		if opts.Metrics != nil {
+			opts.Metrics.ActiveConns.Add(1)
+			opts.Metrics.TotalConns.Add(1)
+			defer opts.Metrics.ActiveConns.Add(-1)
 		}
 
 		host := r.Host
@@ -158,7 +187,7 @@ func ServeHTTP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts HT
 	}
 
 	tracker := NewConnTracker()
-	trackedLn := NewTrackedListener(ln, tracker)
+	trackedLn := NewTrackedListenerWithMetrics(ln, tracker, opts.Metrics)
 
 	handler := newHTTPHandlerWithTracker(opts, tracker)
 	httpSrv := &http.Server{
