@@ -388,6 +388,35 @@ func TestGNOMEBackendLifecyclePolicyRollbackAndForeignEdits(t *testing.T) {
 		}
 	})
 
+	t.Run("policy_masks_user_url_until_unlock", func(t *testing.T) {
+		base := t.TempDir()
+		gs := newFakeGSettings("manual", secretPrev)
+		b := &gnomeBackend{runner: gs}
+		c := newTestController(t, base, "linux", b, map[backendID]backend{backendGNOME: b})
+		if err := c.Enable(pacURL); err != nil {
+			t.Fatal(err)
+		}
+
+		// A policy override changes the effective value returned by gsettings
+		// while leaving the user value intact underneath it.
+		gs.writable[gnomeKeyURL] = "false"
+		gs.values[gnomeKeyURL] = "https://managed.example/proxy.pac"
+		if err := c.Disable(); err == nil || !c.Active() {
+			t.Fatal("a managed URL was mistaken for a user edit")
+		}
+		if _, err := os.Stat(filepath.Join(base, "taildock", "pac", journalFileName)); err != nil {
+			t.Fatal(err)
+		}
+		gs.writable[gnomeKeyURL] = "true"
+		gs.values[gnomeKeyURL] = pacURL
+		if err := c.Disable(); err != nil {
+			t.Fatal(err)
+		}
+		if gs.values[gnomeKeyURL] != secretPrev || gs.values[gnomeKeyMode] != "manual" {
+			t.Fatal("prior settings were not restored after policy unlock")
+		}
+	})
+
 	t.Run("changed_policy_before_restore_blocks_write_and_retains_journal", func(t *testing.T) {
 		gs := newFakeGSettings("none", "")
 		b := &gnomeBackend{runner: gs}

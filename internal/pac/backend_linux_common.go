@@ -177,7 +177,9 @@ func (b *gnomeBackend) apply(_, intended map[string]fieldValue) error {
 }
 
 func (b *gnomeBackend) restore(prev, intended map[string]fieldValue, _ bool) (bool, error) {
-	if err := b.checkStore(); err != nil {
+	// Locked keys can mask the user's stored values. Don't classify a
+	// policy override as a user edit and discard the recovery journal.
+	if err := b.checkPolicy(); err != nil {
 		return false, err
 	}
 	cur, err := b.read()
@@ -186,7 +188,7 @@ func (b *gnomeBackend) restore(prev, intended map[string]fieldValue, _ bool) (bo
 	}
 	return restoreTwoFieldPair(
 		cur, prev, intended,
-		b.checkPolicy,
+		nil,
 		func(fv fieldValue) error { return b.setKey(gnomeKeyMode, fv.Value) },
 		func(fv fieldValue) error { return b.setKey(gnomeKeyURL, fv.Value) },
 	)
