@@ -46,6 +46,29 @@ curl --proxy socks5h://127.0.0.1:1055 http://workstation:3000/
 
 To require credentials, enable authentication in the dashboard's proxy editor or supply both `-proxy-user` and `-proxy-pass`. Command-line passwords can appear in shell history and process listings. Keep the listener on loopback because proxy authentication sends credentials without encryption between the app and taildock.
 
+### Automatic browser routing
+
+Start `taildock -desktop -proxy 1055` or add a proxy in the dashboard. Use a listener on `127.0.0.1` without credentials. Choose **Set up** under **Automatic browser routing** in the proxy row and confirm, or select **Automatic browser routing** in the tray. This is off by default and never saved in a profile.
+
+> [!WARNING]
+> This temporarily replaces your account’s proxy configuration. Apps that honor it send subdomains of `ts.net` and addresses in `100.64.0.0/10` through taildock. All other destinations connect directly, including sites that would normally use a corporate proxy. Leave it off if those connections must use your current proxy.
+
+Windows uses the current user’s Internet Settings. GNOME uses gsettings and KDE uses the user’s kioslaverc file. Managed or read-only proxy settings can prevent activation. Only one taildock session per user can own these settings, even when sessions use different state directories.
+
+The script is served on the dashboard’s loopback port at `/proxy.pac`. Compatible browsers can read the routing rules without the dashboard token. The script contains no credentials. Apps with their own proxy settings may ignore it. Use a full tailnet DNS name for matching.
+
+Turn routing off before editing or stopping the proxy. Quitting restores the previous setting. After a crash, start taildock again under the same account to recover the previous setting. It preserves changes made outside taildock. If policy or a missing desktop tool prevents restoration, resolve the issue and restart taildock. Keep the private recovery journal until restoration succeeds. It is stored under `taildock/pac/journal.json` in the user configuration directory (on Windows, under `%LOCALAPPDATA%`) and can contain the previous PAC URL.
+
+### Proxy a single shell command
+
+With the proxy running, use a POSIX shell to give just one command the HTTP, HTTPS and loopback bypass settings.
+
+```sh
+env $(taildock -proxy-env -proxy 1055) curl http://workstation:3000/
+```
+
+This helper only prints environment assignments. The command uses the proxy for all HTTP and HTTPS destinations except loopback. The parent shell and desktop settings stay unchanged.
+
 ### Choose an exit node
 
 ```sh

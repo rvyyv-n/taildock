@@ -33,7 +33,7 @@ func hideOwnConsole() {
 	}
 }
 
-func startupError(err error) {
-	msg, _ := windows.UTF16PtrFromString("taildock could not start.\n\n" + err.Error())
+func desktopError(summary string, err error) {
+	msg, _ := windows.UTF16PtrFromString(summary + "\n\n" + err.Error())
 	windows.MessageBox(0, msg, windows.StringToUTF16Ptr("taildock"), windows.MB_ICONERROR)
 }

@@ -49,7 +49,17 @@ func snapshot(s manager.StatusSnapshot, rules []manager.RuleSnapshot) menu {
 	case s.Ready:
 		m.status = reconnecting
 	}
+	if s.PAC != nil && (s.PAC.Enabled || s.PAC.Reason == "") {
+		label := "Automatic browser routing"
+		if s.PAC.RestorePending {
+			label = "Retry restoring proxy settings"
+		}
+		m.items = append(m.items, item{label: label, rule: "pac", checked: s.PAC.Enabled})
+	}
 	for _, r := range rules {
+		if r.Type == manager.RuleProxy && s.PAC != nil && s.PAC.Enabled {
+			continue
+		}
 		label := strings.ToUpper(string(r.Type)) + "   " + r.ListenAddr
 		if r.Type == manager.RuleExpose {
 			label = "Share   :" + r.RemotePort
@@ -112,6 +122,8 @@ func Start(ctx context.Context, opts Options) (func(), error) {
 				switch {
 				case i == open:
 					err = opts.Open()
+				case i.rule == "pac":
+					err = opts.Manager.SetPAC(!i.checked)
 				case i.checked:
 					_, err = opts.Manager.StopRule(i.rule)
 				default:

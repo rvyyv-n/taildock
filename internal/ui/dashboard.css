@@ -92,6 +92,11 @@ main.wrap {padding:36px 0 0}
 .switch span:before {display:block;content:"";width:16px;height:16px;border-radius:50%;background:white;transition:transform .15s}
 .switch[aria-checked=true] span {background:var(--button)}
 .switch[aria-checked=true] span:before {transform:translateX(16px)}
+.routing {grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:16px;border-top:1px solid var(--line);padding-top:12px}
+.routing strong {font-weight:550}
+.routing button {flex-shrink:0}
+.row-actions[inert] {opacity:.5}
+#gate-routing:not([hidden]) {display:flex;margin:18px auto}
 .row-note {grid-column:1/-1;color:var(--amber);font-size:13px}
 .peer {grid-template-columns:1.25fr 1fr 1fr 1fr auto}
 .peer-name {font-weight:600}

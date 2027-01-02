@@ -59,10 +59,23 @@ type notification struct {
 }
 
 type winTray struct {
-	current  atomic.Pointer[menu]
-	dispatch func(item)
-	data     notification
-	done     chan struct{}
+	endSession func()
+	current    atomic.Pointer[menu]
+	dispatch   func(item)
+	data       notification
+	done       chan struct{}
+}
+
+// WatchSession also runs in dashboard-only mode, when no tray icon exists.
+func WatchSession(end func()) (func(), error) {
+	t := &winTray{endSession: end, done: make(chan struct{})}
+	ready := make(chan error)
+	go t.run(ready)
+	if err := <-ready; err != nil {
+		<-t.done
+		return nil, err
+	}
+	return t.close, nil
 }
 
 func newDesktop(m menu, dispatch func(item)) (desktop, error) {
@@ -90,7 +103,27 @@ func (t *winTray) run(ready chan<- error) {
 	defer runtime.UnlockOSThread()
 	defer close(t.done)
 	taskbar, _, _ := user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("TaskbarCreated"))))
+	name := "taildock.tray"
+	if t.endSession != nil {
+		name = "taildock.session"
+	}
 	callback := windows.NewCallback(func(hwnd, msg, w, l uintptr) uintptr {
+		if msg == wmStop {
+			user32.NewProc("PostQuitMessage").Call(0)
+			return 0
+		}
+		if t.endSession != nil {
+			// Windows can terminate the process as soon as WM_ENDSESSION returns.
+			if msg == wmEndSession && w != 0 {
+				t.endSession()
+				return 0
+			}
+			if msg == wmClose {
+				return 0
+			}
+			result, _, _ := defWindow.Call(hwnd, msg, w, l)
+			return result
+		}
 		switch msg {
 		case wmTray:
 			switch l {
@@ -101,14 +134,8 @@ func (t *winTray) run(ready chan<- error) {
 			}
 		case wmClose:
 			t.dispatch(quit)
-		case wmEndSession:
-			if w != 0 {
-				t.dispatch(quit)
-			}
 		case wmRefresh:
 			t.show(1)
-		case wmStop:
-			user32.NewProc("PostQuitMessage").Call(0)
 		case taskbar:
 			if taskbar != 0 {
 				t.show(0)
@@ -120,7 +147,7 @@ func (t *winTray) run(ready chan<- error) {
 		return 0
 	})
 	instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
-	class := windowClass{proc: callback, instance: instance, name: windows.StringToUTF16Ptr("taildock.tray")}
+	class := windowClass{proc: callback, instance: instance, name: windows.StringToUTF16Ptr(name)}
 	atom, _, err := user32.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&class)))
 	if atom == 0 {
 		ready <- err
@@ -135,11 +162,13 @@ func (t *winTray) run(ready chan<- error) {
 	}
 	defer user32.NewProc("DestroyWindow").Call(hwnd)
 	t.data = notification{size: uint32(unsafe.Sizeof(notification{})), window: hwnd, id: 1, flags: 7, callback: wmTray}
-	if !t.show(0) {
-		ready <- errors.New("could not register Windows tray icon")
-		return
+	if t.endSession == nil {
+		if !t.show(0) {
+			ready <- errors.New("could not register Windows tray icon")
+			return
+		}
+		defer func() { notify.Call(2, uintptr(unsafe.Pointer(&t.data))); destroyIcon.Call(t.data.icon) }()
 	}
-	defer func() { notify.Call(2, uintptr(unsafe.Pointer(&t.data))); destroyIcon.Call(t.data.icon) }()
 	ready <- nil
 	var msg message
 	get := user32.NewProc("GetMessageW")

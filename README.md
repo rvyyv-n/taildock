@@ -35,7 +35,7 @@ Open the full dashboard link printed in the terminal and sign in to Tailscale if
 
 To install the executable in `$HOME/.local/bin` instead of `dist/`, add `-Install` on Windows or `--install` on macOS and Linux to the build command.
 
-Double-click the Windows executable or use `-desktop` for the [tray and optional sign-in startup](docs/USAGE.md#use-the-desktop-companion).
+Double-click the Windows executable or use `-desktop` for the [tray and optional sign-in startup](docs/USAGE.md#use-the-desktop-companion). [Automatic browser routing](docs/USAGE.md#automatic-browser-routing) is off by default.
 
 ## Examples
 

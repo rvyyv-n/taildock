@@ -30,3 +30,15 @@ func TestMenu(t *testing.T) {
 		t.Fatal("missing status icon")
 	}
 }
+
+func TestRoutingMenu(t *testing.T) {
+	s := manager.StatusSnapshot{Ready: true, PAC: &manager.PACStatus{Enabled: true}}
+	m := snapshot(s, []manager.RuleSnapshot{{ID: "t1", Type: manager.RuleProxy, State: manager.StateRunning}})
+	if len(m.items) != 3 || m.items[1].rule != "pac" || !m.items[1].checked {
+		t.Fatalf("active menu: %+v", m)
+	}
+	s.PAC = &manager.PACStatus{Reason: "ineligible proxy"}
+	if len(snapshot(s, nil).items) != 2 {
+		t.Fatal("offered unusable toggle")
+	}
+}

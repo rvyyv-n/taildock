@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +29,7 @@ import (
 	"github.com/rvyyv-n/taildock/internal/lock"
 	"github.com/rvyyv-n/taildock/internal/manager"
 	"github.com/rvyyv-n/taildock/internal/node"
+	"github.com/rvyyv-n/taildock/internal/pac"
 	"github.com/rvyyv-n/taildock/internal/proxy"
 	"github.com/rvyyv-n/taildock/internal/tray"
 	"github.com/rvyyv-n/taildock/internal/ui"
@@ -44,12 +46,24 @@ func main() {
 	if silent {
 		hideOwnConsole()
 	}
-	if err := run(args); err != nil {
+	var routing manager.PACRegistration
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		controller := pac.New()
+		if err := controller.Recover(); err != nil {
+			log.Printf("Could not restore previous proxy settings: %v", err)
+			if silent {
+				desktopError("Could not restore proxy settings. Restart taildock to retry.", err)
+			}
+		} else {
+			routing = controller
+		}
+	}
+	if err := run(args, routing); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
 		if silent {
-			startupError(err)
+			desktopError("The desktop session encountered an error.", err)
 		}
 		var usageErr *flagError
 		if errors.As(err, &usageErr) {
@@ -77,7 +91,7 @@ func (b *tsnetBackend) Dial(ctx context.Context, network, address string) (net.C
 	return b.Server.Dial(ctx, network, address)
 }
 
-func run(args []string) error {
+func run(args []string, routing manager.PACRegistration) (result error) {
 	cfg, err := config.ParseFlags(args, os.Stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -86,6 +100,9 @@ func run(args []string) error {
 		return &flagError{err: err}
 	}
 
+	if cfg.ProxyEnv {
+		return printProxyEnv(os.Stdout, cfg)
+	}
 	if (cfg.AtSignIn || cfg.Autostart == "enable" || cfg.Autostart == "systemd") && !filepath.IsAbs(cfg.StateDir) {
 		return &flagError{err: errors.New("sign-in requires an absolute state directory because the working directory may change")}
 	}
@@ -138,20 +155,21 @@ func run(args []string) error {
 	node.ApplyTelemetryDefaults()
 	node.ApplyPrivacyMode(cfg.Private, cfg.Hostname)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	var (
 		mgr       *manager.Manager
 		apiSrv    *api.Server
-		apiErrCh  chan error
-		apiDone   chan struct{}
 		transport *http.Transport
 	)
 
 	var onAuthURL func(string)
 	if cfg.UI || cfg.OpenBrowser {
 		onAuthURL = func(authURL string) {
+			if cfg.AtSignIn {
+				log.Print("Sign in required. Open the dashboard from the tray or launch the desktop profile again.")
+			}
 			if mgr != nil {
 				mgr.SetAuthURL(authURL)
 			}
@@ -202,6 +220,7 @@ func run(args []string) error {
 			mgrLogf = log.Printf
 		}
 		mgr = manager.New(manager.Options{
+			PAC:                  routing,
 			Hostname:             cfg.Hostname,
 			Private:              cfg.Private,
 			DefaultRewriteOrigin: cfg.RewriteOrigin,
@@ -212,6 +231,21 @@ func run(args []string) error {
 			Logf:                 mgrLogf,
 		})
 		defer mgr.Shutdown()
+		if routing != nil {
+			// Install shutdown handling before any API client can register a PAC.
+			closeWatch, watchErr := tray.WatchSession(func() {
+				if err := mgr.EndPAC(); err != nil {
+					log.Printf("restore proxy at logoff: %v", err)
+				}
+				stop()
+			})
+			if watchErr != nil {
+				log.Printf("Automatic routing unavailable: %v", watchErr)
+				_ = mgr.EndPAC()
+			} else {
+				defer closeWatch()
+			}
+		}
 
 		apiSrv, err = api.NewServer(api.Options{
 			Manager:    mgr,
@@ -223,19 +257,26 @@ func run(args []string) error {
 			return fmt.Errorf("init control API: %w", err)
 		}
 
-		apiErrCh = make(chan error, 1)
-		apiDone = make(chan struct{})
+		var apiErr error
+		apiDone := make(chan struct{})
 		go func() {
 			defer close(apiDone)
 			if serveErr := apiSrv.Serve(uiLn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-				apiErrCh <- serveErr
+				apiErr = fmt.Errorf("control API server error: %w", serveErr)
+				stop()
 			}
 		}()
 		defer func() {
 			_ = apiSrv.Shutdown(nil)
 			<-apiDone
+			result = errors.Join(result, apiErr)
 		}()
 
+		defer func() {
+			if err := mgr.EndPAC(); err != nil {
+				result = errors.Join(result, fmt.Errorf("restore proxy settings: %w", err))
+			}
+		}()
 		open := func() error { return node.OpenBrowser(apiSrv.DashboardURL()) }
 		handoff, err := lifecycle.ServeHandoff(cfg.StateDir, open)
 		if err != nil {
@@ -253,6 +294,9 @@ func run(args []string) error {
 				log.Printf("Tray unavailable: %v", trayErr)
 				if !cfg.AtSignIn {
 					if err := open(); err != nil {
+						if explorerLaunch() {
+							return fmt.Errorf("tray and browser unavailable: %w", err)
+						}
 						log.Printf("Open the printed dashboard link manually: %v", err)
 					}
 				}
@@ -343,15 +387,10 @@ func run(args []string) error {
 		fmt.Println("Press Ctrl+C to stop.")
 	}
 
-	select {
-	case <-ctx.Done():
-		stop()
-		fmt.Println("\nShutting down...")
-		return nil
-	case serveErr := <-apiErrCh:
-		stop()
-		return fmt.Errorf("control API server error: %w", serveErr)
-	}
+	<-ctx.Done()
+	stop()
+	fmt.Println("\nShutting down...")
+	return nil
 }
 
 func runHeadless(

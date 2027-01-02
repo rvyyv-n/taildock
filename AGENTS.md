@@ -9,6 +9,9 @@ Tracked repository brief for **taildock** (`github.com/rvyyv-n/taildock`), a por
 - `internal/manager/` owns live rules, cancellation, counters, event history and explicit profile snapshots.
 - `internal/api/` serves the opt-in loopback control API and protects dashboard requests. See [ADR-0009](docs/DECISIONS.md#adr-0009-live-sessions-and-the-localhost-control-boundary).
 - `internal/ui/` embeds the dashboard assets directly.
+- `internal/tray/` owns the native Windows message pump, Linux StatusNotifier menus and the Windows session shutdown hook.
+- `internal/lifecycle/` owns per-user sign-in entries, authenticated dashboard handoff and cancellable desktop startup retries.
+- `internal/pac/` owns the loopback routing script, per-user settings lock, durable recovery journal and OS adapters. Test only with isolated user directories and simulated settings.
 - `internal/lock/`: cross-platform exclusive state-dir lockfile (`LockFileEx` on Windows, `Flock` on Unix).
 - `internal/node/`: `tsnet.Server` setup, `Dialer` interface, telemetry defaults, opt-in `-private` relay-only mode (`envknob` + `hostinfo` scrubbing), pooled HTTP/1.1 transport, exit-node preferences, share listeners, login handling and peer diagnostics.
 - `internal/forward/`: HTTP/WebSocket reverse proxy (Host/Origin hardening, redirect/cookie rewriting), TCP forwarding in both directions, TLS termination, `Accept()` backoff, and connection tracking/teardown.

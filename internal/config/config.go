@@ -79,6 +79,7 @@ type Config struct {
 	NoTray           bool
 	AtSignIn         bool
 	Autostart        string
+	ProxyEnv         bool
 	RewriteOrigin    bool
 	PreserveHost     bool
 	Private          bool
@@ -219,6 +220,7 @@ func parseFlagsWithEnv(
 		noTray         bool
 		atSignIn       bool
 		autostartRaw   string
+		proxyEnv       bool
 		rewriteOrigin  bool
 		preserveHost   bool
 		privateMode    bool
@@ -245,6 +247,7 @@ func parseFlagsWithEnv(
 	fs.BoolVar(&desktopMode, "desktop", false, "Start desktop companion mode with the local dashboard and system tray (implies -ui; disables implicit default proxy)")
 	fs.BoolVar(&noTray, "no-tray", false, "Suppress the system tray icon in desktop mode")
 	fs.BoolVar(&atSignIn, "at-sign-in", false, "Silent startup at user sign-in (requires an explicit valid saved -profile)")
+	fs.BoolVar(&proxyEnv, "proxy-env", false, "Print proxy environment assignments for one shell command and exit")
 	fs.StringVar(&autostartRaw, "autostart", "", "Configure per-user sign-in autostart: enable, disable, or systemd (enable/systemd require an explicit valid saved -profile)")
 	fs.BoolVar(&rewriteOrigin, "rewrite-origin", true, "Rewrite Origin header on -http reverse proxies to match upstream")
 	fs.BoolVar(&preserveHost, "preserve-host", false, "Preserve incoming Host header on -http reverse proxies instead of rewriting it to the upstream host")
@@ -310,6 +313,9 @@ func parseFlagsWithEnv(
 	}
 
 	diagMode := listPeers || pingTarget != ""
+	if proxyEnv && (autostart != "" || atSignIn || diagMode || uiMode) {
+		return nil, errors.New("-proxy-env cannot be combined with startup, dashboard or diagnostic modes")
+	}
 	if autostart != "" {
 		if atSignIn {
 			return nil, errors.New("-autostart cannot be combined with -at-sign-in")
@@ -478,6 +484,7 @@ func parseFlagsWithEnv(
 		NoTray:           noTray,
 		AtSignIn:         atSignIn,
 		Autostart:        autostart,
+		ProxyEnv:         proxyEnv,
 		RewriteOrigin:    rewriteOrigin,
 		PreserveHost:     preserveHost,
 		Private:          privateMode,

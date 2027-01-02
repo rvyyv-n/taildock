@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tailscale.com/ipn/ipnstate"
@@ -27,6 +28,7 @@ const (
 
 // Options configures a runtime Manager.
 type Options struct {
+	PAC                       PACRegistration
 	Hostname                  string
 	Private                   bool
 	DefaultRewriteOrigin      bool
@@ -80,13 +82,16 @@ type managedRule struct {
 type Manager struct {
 	opts Options
 
-	mu            sync.Mutex
-	rules         []*managedRule
-	ruleByID      map[string]*managedRule
-	nextID        uint64
-	activeProfile string
-	exitNode      ExitNodeSnapshot
-	shuttingDown  bool
+	mu                sync.Mutex
+	rules             []*managedRule
+	ruleByID          map[string]*managedRule
+	nextID            uint64
+	activeProfile     string
+	exitNode          ExitNodeSnapshot
+	shuttingDown      bool
+	pacScript         atomic.Pointer[string]
+	pacClosed         bool
+	pacRestorePending bool
 
 	stateMu   sync.RWMutex
 	phase     string // "starting", "needs_login", "running", "stopped"
@@ -371,6 +376,9 @@ func (m *Manager) Shutdown() {
 		return
 	}
 	m.shuttingDown = true
+	if err := m.disablePACLocked(); err != nil {
+		m.opts.Logf("restore proxy settings: %v", err)
+	}
 
 	m.stateMu.Lock()
 	m.ready = false
@@ -407,6 +415,7 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 	m.stateMu.RUnlock()
 
 	m.mu.Lock()
+	routing, _ := m.pacStatusLocked()
 	activeProfile := m.activeProfile
 	exitSnap := m.exitNode
 	summary := TunnelSummarySnapshot{Total: len(m.rules)}
@@ -420,6 +429,7 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 	m.mu.Unlock()
 
 	snap := StatusSnapshot{
+		PAC:          routing,
 		PreserveHost: m.opts.DefaultPreserveHost, RewriteOrigin: m.opts.DefaultRewriteOrigin,
 		State:    phase,
 		Ready:    ready,
@@ -816,9 +826,9 @@ func (m *Manager) UpdateRule(id string, spec RuleSpec) (RuleSnapshot, error) {
 		return RuleSnapshot{}, err
 	}
 
-	r, ok := m.ruleByID[id]
-	if !ok {
-		return RuleSnapshot{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	r, err := m.mutableRuleLocked(id)
+	if err != nil {
+		return RuleSnapshot{}, err
 	}
 
 	if spec.Type == "" {
@@ -969,9 +979,9 @@ func (m *Manager) StopRule(id string) (RuleSnapshot, error) {
 		return RuleSnapshot{}, err
 	}
 
-	r, ok := m.ruleByID[id]
-	if !ok {
-		return RuleSnapshot{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	r, err := m.mutableRuleLocked(id)
+	if err != nil {
+		return RuleSnapshot{}, err
 	}
 	if r.inst == nil {
 		return r.snapshot(), nil
@@ -991,9 +1001,9 @@ func (m *Manager) DeleteRule(id string) error {
 		return err
 	}
 
-	r, ok := m.ruleByID[id]
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	r, err := m.mutableRuleLocked(id)
+	if err != nil {
+		return err
 	}
 	if r.inst != nil {
 		m.stopRuleInstance(r)
