@@ -64,3 +64,11 @@
   - All peer traffic traverses Tailscale DERP relays over TLS/TCP 443 (higher latency and lower peak throughput than direct UDP).
   - Tailscale's own control and DERP servers still observe the connection source IP unless routed over a VPN.
   - Peers still see the chosen node hostname, Tailscale `100.x.y.z` IP, Tailscale account identity (for shared nodes), and the node's nearest DERP relay region (rough geographic region, not IP or ISP).
+
+## ADR-0007: Tailnet listeners and slim TLS support
+
+- **Status:** Accepted
+- **Date:** 2027-01-02
+- **Decision:** Bind reverse shares with `tsnet.Server.Listen` or `ListenTLS` and dial the local service over the host's loopback interface. Reserve the host's pre-bound listeners for outbound forwarding and the proxy.
+- **Rationale:** A tailnet listener needs no new host network port. Tailscale access rules determine who can reach it. A local service may trust loopback clients, so sharing it is an explicit opt-in.
+- **Build impact:** Keep the ACME certificate feature in both slim builds. With `ts_omit_acme`, `ListenTLS` can create a listener but the first handshake cannot retrieve a certificate. The dedicated listener works with `ts_omit_serve` and `ts_omit_logtail`. TLS requires MagicDNS and HTTPS certificates on the tailnet.
