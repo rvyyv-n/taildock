@@ -156,7 +156,7 @@ go test ./...
 *Depends on: Phase 2.*
 *Goal:* Add live tunnel management without restarting `tsnet` and ship a lightweight embedded localhost web dashboard (`//go:embed`, zero Electron) while preserving full headless CLI mode across Windows, Linux, and macOS.
 
-### Pass 5: Runtime Tunnel Manager & Hardened Local Control API [In progress]
+### Pass 5: Runtime Tunnel Manager & Hardened Local Control API [Completed]
 
 *Depends on: Pass 4.*
 *Package ownership:* `internal/manager/`, `internal/api/`, `internal/config/`.
@@ -170,6 +170,8 @@ go test ./...
 | 5.3 | **Manager & API tests:** concurrency tests for live tunnel lifecycle + config persistence, and security tests asserting rejection of invalid `Host`, cross-origin requests, and missing/invalid session tokens | M |
 
 **Execution order.** [ADR-0009](DECISIONS.md#adr-0009-live-sessions-and-the-localhost-control-boundary) defines ownership and failure handling. Implement per-rule lifetimes, counting and explicit profile snapshots first. Mount the authenticated API before login, then check the integrated process against a local control server. Gate the dashboard on security, race, traffic, saved-profile and platform checks.
+
+**Verified on Linux with Go 1.27.4.** Vet and 249 tests and subtests in each of the default, race and slim runs passed with no skipped tests. CGO-disabled amd64 slim builds passed for Windows (PowerShell, 19.07 MiB), Linux and macOS. A local two-node test covered login readiness, authorization, HTTP, TCP, reverse shares, authenticated SOCKS5 and HTTP, counters, ping, exit selection and reset, same-port edits, toggles, deletion, profile saving and headless CLI shutdown. The regression suite covers failed edits, concurrent mutations, event privacy and profile reload. Public login and native Windows and macOS execution remain untested.
 
 **Pass 5 acceptance:** Tunnels and exit-node state can be managed live via a security-hardened localhost JSON API with zero `tsnet` restarts and full concurrency/security test coverage.
 
