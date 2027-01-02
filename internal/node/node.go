@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -44,14 +43,6 @@ type Options struct {
 	Verbose   bool
 	UserLogf  func(format string, args ...any)
 	DebugLogf func(format string, args ...any)
-}
-
-// PeerInfo summarizes a tailnet peer for CLI output.
-type PeerInfo struct {
-	Name   string
-	DNS    string
-	IP     string
-	Online bool
 }
 
 var (
@@ -199,34 +190,4 @@ func NewHTTPTransportWithDialTimeout(dialer Dialer, dialTimeout time.Duration) *
 		ForceAttemptHTTP2:     false,
 		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 	}
-}
-
-// ExtractPeers returns sorted peer summaries from a Tailscale status snapshot.
-func ExtractPeers(status *ipnstate.Status) []PeerInfo {
-	if status == nil {
-		return nil
-	}
-	rows := make([]PeerInfo, 0, len(status.Peer))
-	for _, p := range status.Peer {
-		if p == nil {
-			continue
-		}
-		ip := ""
-		if len(p.TailscaleIPs) > 0 {
-			ip = p.TailscaleIPs[0].String()
-		}
-		rows = append(rows, PeerInfo{
-			Name:   p.HostName,
-			DNS:    strings.TrimSuffix(p.DNSName, "."),
-			IP:     ip,
-			Online: p.Online,
-		})
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].DNS != rows[j].DNS {
-			return rows[i].DNS < rows[j].DNS
-		}
-		return rows[i].IP < rows[j].IP
-	})
-	return rows
 }

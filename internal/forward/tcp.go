@@ -100,7 +100,7 @@ func ServeTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, opts TCP
 					_ = c.Close()
 				}()
 
-				// A TLS share must authenticate the connection before opening the local service.
+				// Finish the TLS handshake before connecting to the local service.
 				if hc, ok := c.(interface{ HandshakeContext(context.Context) error }); ok {
 					hsCtx, hsCancel := context.WithTimeout(ctx, handshakeTimeout)
 					err := hc.HandshakeContext(hsCtx)

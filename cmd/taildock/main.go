@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -55,6 +56,9 @@ func run(args []string) error {
 		fmt.Fprintln(os.Stderr, w)
 	}
 
+	restoreLogFilter := node.InstallStdLogFilter(cfg.Verbose)
+	defer restoreLogFilter()
+
 	stateLock, err := lock.Acquire(cfg.StateDir)
 	if err != nil {
 		return err
@@ -81,14 +85,26 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var onAuthURL func(string)
+	if cfg.OpenBrowser {
+		onAuthURL = func(authURL string) {
+			if err := node.OpenBrowser(authURL); err != nil {
+				fmt.Fprintf(os.Stderr, "Could not open browser automatically: %v\n", err)
+			}
+		}
+	}
+	userLogf := node.NewUserLogf(node.UserLogOptions{
+		Verbose:   cfg.Verbose,
+		Output:    func(line string) { fmt.Println(line) },
+		OnAuthURL: onAuthURL,
+	})
+
 	srv := node.NewServer(node.Options{
 		Hostname: cfg.Hostname,
 		StateDir: cfg.StateDir,
 		Private:  cfg.Private,
 		Verbose:  cfg.Verbose,
-		UserLogf: func(format string, args ...any) {
-			fmt.Printf(format+"\n", args...)
-		},
+		UserLogf: userLogf,
 	})
 	defer func() {
 		if err := srv.Close(); err != nil && ctx.Err() == nil {
@@ -96,9 +112,16 @@ func run(args []string) error {
 		}
 	}()
 
-	modeNote := ""
+	var notes []string
+	if cfg.ProfileName != "" {
+		notes = append(notes, "profile: "+cfg.ProfileName)
+	}
 	if cfg.Private {
-		modeNote = " [private relay-only mode]"
+		notes = append(notes, "private relay-only mode")
+	}
+	modeNote := ""
+	if len(notes) > 0 {
+		modeNote = " [" + strings.Join(notes, ", ") + "]"
 	}
 	fmt.Printf("Starting userspace Tailscale node %q%s (state: %s)...\n", cfg.Hostname, modeNote, cfg.StateDir)
 
@@ -125,12 +148,12 @@ func run(args []string) error {
 	}
 	fmt.Printf("Connected to tailnet! Node: %s (%s)\n", selfDNS, strings.Join(selfIPs, ", "))
 
+	client, err := srv.LocalClient()
+	if err != nil {
+		return fmt.Errorf("tailscale local client: %w", err)
+	}
 	if cfg.ExitNodeExplicit || cfg.HasListeners() {
-		lc, err := srv.LocalClient()
-		if err != nil {
-			return fmt.Errorf("tailscale local client: %w", err)
-		}
-		exitRes, err := node.ConfigureExitNode(ctx, lc, status, node.ExitNodeConfig{
+		exitRes, err := node.ConfigureExitNode(ctx, client, status, node.ExitNodeConfig{
 			Target:   cfg.ExitNode,
 			Explicit: cfg.ExitNodeExplicit,
 		})
@@ -146,13 +169,13 @@ func run(args []string) error {
 		}
 		switch {
 		case exitRes.Auto != "":
-			fmt.Printf("Exit node active:       %s\n", exitRes.Auto)
+			fmt.Printf("Exit node selected:       %s\n", exitRes.Auto)
 		case exitRes.PeerIP != "" || exitRes.PeerDNS != "" || exitRes.PeerName != "":
 			label := exitRes.PeerDNS
 			if label == "" {
 				label = exitRes.PeerName
 			}
-			fmt.Printf("Exit node active:       %s (%s)\n", label, exitRes.PeerIP)
+			fmt.Printf("Exit node selected:       %s (%s)\n", label, exitRes.PeerIP)
 		case exitRes.Cleared:
 			if cfg.ExitNodeExplicit {
 				fmt.Println("Exit node cleared.")
@@ -163,17 +186,42 @@ func run(args []string) error {
 	}
 
 	if cfg.ListPeers {
-		fmt.Println("\nReachable peers:")
-		for _, r := range node.ExtractPeers(status) {
-			state := "offline"
-			if r.Online {
-				state = "online "
+		fmt.Println("\nTailnet peers:")
+		fmt.Print(node.FormatPeers(node.ExtractPeers(status)))
+	}
+
+	if cfg.PingTarget != "" {
+		pingOpts := node.PingOptions{
+			Count:       node.DefaultPingCount,
+			UntilDirect: true,
+			OnStart: func(label string, ip netip.Addr) {
+				if label != "" && label != ip.String() {
+					fmt.Printf("\nPinging %s (%s)...\n", label, ip)
+				} else {
+					fmt.Printf("\nPinging %s...\n", ip)
+				}
+			},
+			OnResult: func(reply node.PingReply) {
+				fmt.Printf("  %s\n", node.FormatPingReply(reply))
+			},
+		}
+		if cfg.Private {
+			pingOpts.Count = 1
+			pingOpts.UntilDirect = false
+		}
+		if _, err := node.PingPeer(ctx, client, status, cfg.PingTarget, pingOpts); err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("\nPing canceled.")
+				return nil
 			}
-			fmt.Printf("  [%s] %-16s  %s (%s)\n", state, r.IP, r.DNS, r.Name)
+			return err
 		}
-		if !cfg.HasListeners() {
-			return nil
-		}
+	}
+
+	if !cfg.HasListeners() {
+		return nil
+	}
+	if cfg.ListPeers || cfg.PingTarget != "" {
 		fmt.Println()
 	}
 

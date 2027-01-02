@@ -194,28 +194,9 @@ func resolveExitNodePeer(target string, status *ipnstate.Status) (*ipnstate.Peer
 		return nil, notFoundExitNodeError(target, status)
 	}
 
-	var dnsMatches []*ipnstate.PeerStatus
-	var hostMatches []*ipnstate.PeerStatus
-	for _, p := range status.Peer {
-		if p == nil {
-			continue
-		}
-		if matchesPeerDNSOrID(p, target, status.MagicDNSSuffix) {
-			dnsMatches = append(dnsMatches, p)
-			continue
-		}
-		if p.HostName != "" && strings.EqualFold(target, p.HostName) {
-			hostMatches = append(hostMatches, p)
-		}
-	}
-
-	matches := dnsMatches
+	matches := peersByName(status, target)
 	if len(matches) == 0 {
-		matches = hostMatches
-	}
-
-	if len(matches) == 0 {
-		if status.Self != nil && (matchesPeerDNSOrID(status.Self, target, status.MagicDNSSuffix) ||
+		if status.Self != nil && (matchesPeerDNSOrID(status.Self, target, tailnetSuffix(status)) ||
 			(status.Self.HostName != "" && strings.EqualFold(target, status.Self.HostName))) {
 			return nil, fmt.Errorf("cannot use %q as an exit node: it refers to this node itself", target)
 		}
@@ -261,7 +242,7 @@ func matchesPeerDNSOrID(p *ipnstate.PeerStatus, target, magicDNSSuffix string) b
 		return true
 	}
 	if magicDNSSuffix != "" {
-		base := dnsname.TrimSuffix(fqdn, magicDNSSuffix)
+		base := dnsname.TrimSuffix(strings.ToLower(fqdn), strings.ToLower(magicDNSSuffix))
 		if base != "" && strings.EqualFold(target, base) {
 			return true
 		}
