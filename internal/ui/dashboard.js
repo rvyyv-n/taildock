@@ -75,7 +75,8 @@ async function api(path, method = 'GET', body) {
   });
   if (res.status === 401) {
     expired = true;
-    gate('Session expired', 'Open the latest dashboard link from the taildock terminal.');
+    $('gate-routing').hidden = true;
+    gate('Session expired', 'Reopen the dashboard from the tray or use the latest link from the terminal.');
     throw Error('Session expired');
   }
   const data = await res.json();
@@ -161,10 +162,10 @@ function renderNode() {
   $('copy').hidden = !ip;
   $('copy').replaceChildren(ip || '', icon('copy'));
   const connected = !offline && s.state === 'running';
-  $('connection').textContent = connected ? 'Connected' : 'Offline';
+  $('connection').textContent = connected ? 'Connected' : offline ? 'Offline' : 'Reconnecting…';
   $('connection').classList.toggle('offline', !connected);
   const warning = offline ? 'Connection lost. Showing the last update while taildock reconnects.' :
-    [s.warning, s.exit_node?.warning, ...(s.health || [])].filter(Boolean).join(' ');
+    [connected ? '' : 'Waiting for the network. Enabled tunnels will reconnect automatically.', s.warning, s.exit_node?.warning, ...(s.health || [])].filter(Boolean).join(' ');
   $('warning').textContent = warning;
   $('warning').hidden = !warning;
   const choices = new Map([['','None'],['auto:any','Automatic']]);
@@ -235,6 +236,22 @@ function tunnel(r) {
     el('div','usage',bytes(stats.bytes_in + stats.bytes_out),el('span','secondary',note)),
     el('div','row-actions',toggle,button('Edit ' + type + ' on ' + address,'edit',() => editor(r),true))
   );
+  if (r.type === 'proxy' && r.pac) {
+    const {enabled, reason} = r.pac;
+    const text = r.pac.restore_pending ? 'Could not restore proxy settings. Retry before quitting.' :
+      enabled ? 'On for this session. Turn off before changing this proxy.' :
+      reason || 'Route tailnet sites through this proxy in compatible apps.';
+    const routing = el('div','routing',el('div','',el('strong','','Automatic browser routing'),el('span','secondary',text)));
+    if (enabled || !reason) {
+      const action = el('button','',r.pac.restore_pending ? 'Retry restore' : enabled ? 'Turn off' : 'Set up');
+      action.setAttribute('aria-label',action.textContent + ' automatic browser routing');
+      action.onclick = () => enabled ? disableRouting() : showDialog('pac','Turn on automatic routing?', 'Turn on',
+        'This replaces your account’s proxy settings for this session. Apps that use them will send *.ts.net and 100.64.0.0/10 through taildock. All other addresses connect directly, even if you normally use a proxy. Turn it off or quit taildock to restore your settings.');
+      routing.append(action);
+    }
+    if (enabled) row.querySelector('.row-actions').inert = true;
+    row.append(routing);
+  }
   const warning = [r.last_error,...(r.warnings || [])].filter(Boolean).join(' ');
   if (warning) row.append(el('div','row-note',warning));
   return row;
@@ -287,6 +304,7 @@ $('filter').onchange = renderEvents;
 function controls() {
   const locked = offline || saving;
   for (const b of document.querySelectorAll('#exit,#add,#save,#rules button,#submit,#remove')) b.disabled = locked;
+  $('gate-routing').disabled = saving;
   $('devices').inert = locked;
   $('cancel').disabled = $('close').disabled = saving;
 }
@@ -297,9 +315,17 @@ async function refresh() {
   try {
     const s = await api('status');
     if (current !== generation) return;
+    $('gate-routing').hidden = !s.pac?.enabled;
+
+    if (s.state === 'needs_machine_auth') {
+      gate('Waiting for approval', 'Ask your tailnet administrator to approve ' + s.hostname + '. This page will update automatically.');
+      return;
+    }
     if (!s.ready || s.state === 'needs_login') {
-      gate(s.auth_url ? 'Sign in to Tailscale' : 'Connecting…',
-        s.auth_url ? 'Connect ' + s.hostname + ' to your tailnet. This page will update automatically.' : 'Waiting for ' + s.hostname + ' to connect.', s.auth_url);
+      const login = s.state === 'needs_login' || s.auth_url;
+      gate(login ? 'Sign in to Tailscale' : 'Connecting…',
+        s.auth_url ? 'Connect ' + s.hostname + ' to your tailnet. This page will update automatically.' :
+          login ? 'Waiting for the sign-in link. Check your internet connection.' : 'Waiting for ' + s.hostname + ' to connect. Retrying automatically.', s.auth_url);
       return;
     }
     const [t, p, log] = await Promise.all([api('tunnels'),api('peers'),paused ? null : api('events')]);
@@ -307,11 +333,11 @@ async function refresh() {
     statusInfo = s;
     rules = t.tunnels || [];
     peers = p.peers || [];
-    offline = s.state !== 'running';
+    offline = false;
     if (!paused && log) events = log.events;
     renderNode();
     traffic();
-    rows('rules',rules.map(r => [r.id,r]),tunnel,[el('b','','No tunnels yet'),'Choose New tunnel to forward a service or set up a proxy.']);
+    rows('rules',rules.map(r => [r.id,r.type === 'proxy' ? {...r,pac:s.pac} : r]),tunnel,[el('b','','No tunnels yet'),'Choose New tunnel to forward a service or set up a proxy.']);
     renderPeers();
     renderEvents();
     controls();
@@ -327,7 +353,7 @@ async function refresh() {
   }
 }
 async function mutate(path,method,body,message) {
-  if (saving || offline) return;
+  if (saving || (offline && !(path === 'pac' && body.enabled === false))) return;
   saving = true;
   generation++;
   controls();
@@ -430,6 +456,7 @@ $('dialog').oncancel = e => { if (saving) e.preventDefault(); };
 $('dialog').onclose = () => { $('password').value = ''; editing = null; };
 $('form').onsubmit = e => {
   e.preventDefault();
+  if (mode === 'pac') return mutate('pac','PUT',{enabled:true},'Automatic routing is on for this session');
   if (mode === 'delete') return mutate('tunnels/' + editing.id,'DELETE',undefined,'Tunnel deleted');
   if (mode === 'save') return mutate('profiles/save','POST',{profile:$('name').value},'Profile saved');
   const type = $('type').value;
@@ -457,5 +484,10 @@ $('form').onsubmit = e => {
   return editing ? mutate('tunnels/' + editing.id,'PUT',body,'Tunnel updated') : mutate('tunnels','POST',body,'Tunnel created');
 };
 
+function disableRouting() {
+  return mutate('pac','PUT',{enabled:false},'Automatic routing is off');
+}
+$('gate-routing').onclick = disableRouting;
+
 if (token) refresh();
-else gate('Open your dashboard link', 'Use the full link printed by taildock, including the session token after #. Reopen that link after refreshing this page.');
+else gate('Open your dashboard link', 'Reopen the dashboard from the tray or use the full private link printed by taildock.');

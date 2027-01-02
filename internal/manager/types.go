@@ -143,6 +143,7 @@ type TunnelSummarySnapshot struct {
 // StatusSnapshot is returned by GET /api/v1/status both during sign-in and
 // after the Tailscale node is live.
 type StatusSnapshot struct {
+	PAC           *PACStatus            `json:"pac,omitempty"`
 	PreserveHost  bool                  `json:"preserve_host"`
 	RewriteOrigin bool                  `json:"rewrite_origin"`
 	State         string                `json:"state"`

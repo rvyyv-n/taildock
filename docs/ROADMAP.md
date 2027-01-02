@@ -2,8 +2,8 @@
 
 ## Where things stand
 
-- **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) complete locally. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
-- **Next up:** Phase 4, starting with Pass 7 (desktop companion).
+- **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) merged into main. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
+- **Phase 4:** Passes 7 and 8 passed local verification. All five findings from the independent safety review have regression coverage and fixes. Native desktop checks remain open. Phase 5 starts with Pass 9.
 
 ### Binary Size Baseline & Guideline
 
@@ -19,6 +19,8 @@ Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 | Slim (`v0.3`, Phase 2 complete) | 18.80 | -40.3% | +0.08 MiB for profiles, login and diagnostics |
 | Slim (Pass 5) | 19.07 | -39.4% | Live management and authenticated JSON API |
 | Slim (`v0.4`, Phase 3 complete) | 19.12 | -39.3% | +49.5 KiB from Pass 5 for the embedded dashboard and HTTP defaults |
+| Slim (Pass 7) | 19.25 | -38.9% | Desktop sessions and native Windows tray |
+| Slim (Pass 8) | 19.33 | -38.6% | +83.5 KiB from Pass 7 for automatic routing and recovery |
 
 **Size guideline:** Slim builds stay lean by using `ts_omit_*` and low-dependency discipline, and every pass records its measured size to catch unexpected dependency bloat. Size targets are **soft sanity checks** — never hard ceilings that block useful features.
 
@@ -32,7 +34,7 @@ Work is organized into six logical **Phases** (shippable milestones `v0.1` throu
 | **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Completed | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | 17.32 MB |
 | **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Completed | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, `-preserve-host`, saved JSON profiles (Windows/Linux/macOS), clean login/log hygiene + `-open`, `-peers` & `-ping` | Slim TLS handshake verified | 18.80 MiB |
 | **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Completed | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | 19.12 MiB |
-| **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Pending | Zero-CGo Windows tray + Linux autostart (`systemd --user` / XDG) & tray/headless parity, single-instance handoff, crash-safe opt-in per-user PAC | Registry/crash-recovery review + cross-compile | Soft bloat check |
+| **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Verified locally | Windows & Linux tray and headless modes, opt-in profile activation at sign-in, network recovery, single-instance handoff, crash-safe opt-in per-user PAC | Independent safety review complete, native desktop checks pending | 19.33 MiB |
 | **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Pending | GitHub Actions CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, Windows & Linux user guides | Release & doc verification | Soft bloat check |
 
 > **Scheduling note:** Phases execute linearly (`Phase 0 → 1 → 2 → 3 → 4 → 5`). Task `9.1` (GitHub Actions CI) has no dependency on Phases 2–4 and may optionally be pulled forward anytime after Pass 1.
@@ -198,12 +200,12 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 
 ---
 
-## Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC [Pending] (`v0.5`)
+## Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC [Verified locally] (`v0.5`)
 
 *Depends on: Phase 3.*
-*Goal:* Deliver a zero-admin desktop companion on Windows and Linux (native tray / headless lifecycle, user-scope autostart, single-instance handoff) plus optional crash-safe per-user PAC auto-routing so browsers and Electron apps (including T3 Code) can resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding.
+*Goal:* Deliver a zero-admin desktop companion on Windows and Linux (native tray / headless lifecycle, user-scope autostart, single-instance handoff) plus optional crash-safe per-user PAC auto-routing so browsers and Electron apps (including T3 Code) can resolve `*.ts.net` and `100.64.0.0/10` directly without manual port forwarding.
 
-### Pass 7: Native System Tray & Zero-Admin Autostart (Windows & Linux) [Pending]
+### Pass 7: Native System Tray & Zero-Admin Autostart (Windows & Linux) [Completed]
 
 *Depends on: Pass 6.*
 *Package ownership:* `internal/tray/` (Windows build-tagged + Linux StatusNotifier/headless support + macOS stub), `internal/lifecycle/`, `cmd/taildock/`.
@@ -212,11 +214,17 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 |:---|:---|:---:|
 | 7.1 | **Windows & Linux tray / desktop companion:** zero-CGo Windows system tray icon (status indicator, open dashboard, quick toggle saved tunnels/proxy, quit) plus Linux desktop parity (clean headless/dashboard-launcher mode and optional zero-root StatusNotifier/tray integration, with `-no-tray` always available) | M |
 | 7.2 | **Zero-admin user autostart & single-instance handoff:** optional `shell:startup` shortcut toggle on Windows, optional `systemd --user` service unit / XDG `~/.config/autostart/taildock.desktop` helper on Linux (zero root), and cross-platform single-instance handoff so a second launch opens/focuses the running dashboard instead of failing on the state lockfile | M |
-| 7.3 | **Lifecycle & cross-compile tests:** unit tests for single-instance handoff and Windows/Linux autostart helpers, plus `CGO_ENABLED=0` cross-compile checks for Windows, Linux, and macOS | S |
+| 7.3 | **Automatic profile activation:** let users choose a saved profile to connect at sign-in without opening the dashboard. Make this opt-in. If the selected profile is missing or invalid, show an error and leave tunnels off instead of loading another profile. | S |
+| 7.4 | **Network recovery:** handle offline sign-in and network interruptions. When connectivity returns, automatically restore service for enabled tunnels with backoff on transient failures. Respect manual stops and show when sign-in is required. | M |
+| 7.5 | **Lifecycle & cross-compile tests:** cover single-instance handoff, Windows/Linux autostart, profile selection, offline startup and network loss/recovery, plus `CGO_ENABLED=0` cross-compile checks for Windows, Linux, and macOS | S |
 
 **Pass 7 acceptance:** Double-clicking `taildock.exe` runs cleanly in the Windows system tray, Linux users get zero-root `systemd --user` / XDG autostart and desktop/headless parity, single-instance handoff focuses the dashboard cleanly, `-no-tray` preserves headless mode, and Windows/Linux/macOS builds stay green.
 
-### Pass 8: Crash-Safe Per-User PAC Auto-Routing [Pending]
+On Windows and Linux, enable a saved profile for sign-in and start offline. Bring the network up and verify a new connection through the selected tunnel succeeds without opening the dashboard. Stop one tunnel, interrupt the network, then reconnect. Verify the remaining tunnels accept new connections without duplicate listeners and the stopped tunnel stays off.
+
+**Verified on Linux with Go 1.27.4.** All 292 tests and subtests passed in each of the default, race and slim runs with no skips. Linux and Windows vet, JavaScript syntax, a private D-Bus watcher test under race detection and CGO-disabled amd64 slim builds passed. PowerShell built Windows at 20,182,528 bytes (19.25 MiB), Linux measured 25,895,072 bytes and macOS 19,869,072 bytes. Two local nodes tested a delayed control connection at sign-in, both selected forwards, owner handoff via a test launcher, service loss, reconnection, manual stop and shutdown. Settings tests used private files and mocked OS commands. Native Windows execution, graphical tray rendering, live login services and physical network changes still need desktop validation.
+
+### Pass 8: Crash-Safe Per-User PAC Auto-Routing [Verified locally]
 
 *Depends on: Pass 7 (tray/dashboard toggle and clean shutdown hooks).*
 *Package ownership:* `internal/pac/`, wiring in `internal/api/`, `internal/tray/`, and `cmd/taildock/`.
@@ -229,7 +237,15 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 | 8.2 | **Opt-in per-user PAC registration & crash-safe backup/restore (Windows & Linux):** register `AutoConfigURL` under Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (with backup, graceful/`WM_ENDSESSION` restore, stale-entry startup recovery, and GPO lockout detection) plus optional Linux per-user GNOME `gsettings` / KDE proxy auto-config & shell `HTTP_PROXY`/`NO_PROXY` helper with matching backup/restore semantics | M |
 | 8.3 | **PAC & state-machine tests:** unit tests for PAC script generation/matching and the backup/restore state machine (fresh enable, disable, crash + stale startup recovery, existing user PAC preservation, GPO/policy read-only lockout), plus cross-platform slim build verification | S |
 
-**Phase 4 exit:** Portable zero-admin Windows & Linux desktop companion where browsers and Electron apps (including T3 Code) can optionally resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding, with verified clean proxy restoration on exit or crash.
+**Verified on Linux with Go 1.27.4.** All 389 tests and subtests passed in each of the default, race and slim runs with no skips. Vet passed for Linux, Windows and macOS. JavaScript syntax, dashboard state transitions in a simulated DOM and the isolated D-Bus watcher under race detection passed. CGO-disabled amd64 slim builds measured 20,268,032 bytes for Windows (19.33 MiB, PowerShell), 26,009,760 bytes for Linux and 19,889,920 bytes for macOS.
+
+The Linux binary served the PAC script during a two-node test. Node.js checked 533 routing cases and fetched an HTTP response from the peer through the proxy selected by the script. Isolated settings tests covered policy lockout, competing processes, a successful command that saved nothing, partial application, failed rollback, retry, clean exit and recovery after a forced stop. Tests used a simulated GNOME settings tool, temporary KDE files on a private bus and a mock Windows registry. No personal settings were changed.
+
+**Independent safety review.** A failed systemd profile change now restores and reloads the prior unit. An isolated CLI check verified that a failed switch leaves the original sign-in profile on disk. When GNOME policy masks a user PAC URL, recovery now retains the backup until the keys become writable again. A request to enable routing during a failed restore returns a conflict and preserves the pending recovery. KDE registration refuses unsupported proxy group modifiers before writing. The Linux tray and proxy adapters now share session bus discovery, including the runtime socket used by systemd user services.
+
+**Open checks.** Before release, use disposable desktop accounts to check Explorer startup, tray rendering, sign-in services, physical network loss and recovery, Windows registry and WinINet behavior at logoff, GNOME and KDE notifications, and routing in a real browser or Electron app. macOS was cross-built only.
+
+**Phase 4 exit:** Portable zero-admin Windows & Linux desktop companion where browsers and Electron apps (including T3 Code) can optionally resolve `*.ts.net` and `100.64.0.0/10` directly without manual port forwarding, with verified clean proxy restoration on exit or crash.
 
 ---
 

@@ -193,6 +193,26 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
+		// PAC readers cannot authenticate. Only the active, credential-free
+		// script is public, never the API or the dashboard URL.
+		if r.URL.EscapedPath() == "/proxy.pac" && r.URL.RawQuery == "" {
+			w.Header().Set("Content-Security-Policy", apiCSP)
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				writeMethodNotAllowed(w, "GET, HEAD")
+				return
+			}
+			script := s.mgr.PACScript()
+			if script == "" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
+			w.Header().Set("Content-Length", strconv.Itoa(len(script)))
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, script)
+			}
+			return
+		}
 		rawPath := r.URL.Path
 		cleanPath := path.Clean(rawPath)
 		isAPI := rawPath == "/api" || strings.HasPrefix(rawPath, "/api/") ||
@@ -257,6 +277,27 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, cleanPath stri
 			return
 		}
 		s.handlePing(w, r)
+
+	case "/api/v1/pac":
+		if r.Method != http.MethodPut {
+			writeMethodNotAllowed(w, http.MethodPut)
+			return
+		}
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if !decodeJSONBody(w, r, &req, false) {
+			return
+		}
+		if req.Enabled == nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "enabled is required")
+			return
+		}
+		if err := s.mgr.SetPAC(*req.Enabled); err != nil {
+			writeManagerError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, req)
 
 	case "/api/v1/exit-node":
 		if r.Method != http.MethodPut {
