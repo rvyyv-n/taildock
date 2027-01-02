@@ -98,3 +98,10 @@
 - **Ownership.** The state lock gates startup. A second interactive launch may ask the owner to open its own dashboard. A private, short-lived rendezvous in the state directory carries no dashboard URL or API token. Only the owner chooses the URL. A headless lock conflict keeps the existing diagnostic.
 - **Startup.** Autostart requires an explicit user choice. Save only executable, profile selection and necessary paths in user-owned launch settings. Resolve the named profile on every start. A missing or invalid choice fails closed. Never substitute a different profile or implicitly expose services.
 - **Recovery.** Keep one node and retain live rules during connectivity loss. Rely on tsnet for path recovery. Bound transient retries with cancellable backoff. Preserve manual stops and communicate sign-in needs. Stop tray actions, session services and listeners before releasing the lock. Exercise conflicting launches, invalid selections, offline recovery, shutdown races, and cross-platform builds with isolated state.
+
+### Desktop implementation boundaries
+
+- Keep terminal flags unchanged. An Explorer launch with no arguments or an explicit desktop request enables the local dashboard. Only interactive launches may open a browser. Sign-in uses a named profile and never substitutes the default.
+- Use the existing dark tile and white arch, with a green, amber or neutral indicator and a text equivalent. Native menus show status, Open dashboard, checkable protocol/listener rows and Quit. Exclude targets, usernames and URLs. A failed action leaves the actual check state intact.
+- A single worker polls the manager and serializes tray requests. The Windows message pump owns its thread and native resources. Linux exports a StatusNotifierItem on a private connection to the user's session bus. Neither calls the manager from a UI callback. Cancel and join the worker before draining the manager.
+- Check native adapters independently of real settings. Exercise D-Bus with an isolated watcher, stale menu events, multiple launches, network loss and login cancellation. Cross-compilation alone cannot verify native rendering or logoff.
