@@ -2,19 +2,21 @@
 
 ## Where things stand
 
-- **Current baseline:** `v0.2` — **Phase 0 (Pass 0)** and **Phase 1 (Passes 1–2)** complete. The CLI is refactored into modular `internal/` packages with loopback/Host/Origin security hardening, opt-in `-private` relay-only mode, exclusive state-dir locking, pooled HTTP/1.1 transport, redirect/cookie rewriting, RFC 9110 proxy hygiene, graceful teardown, and unit tests.
-- **Next up:** **Phase 2 — Power-User Networking, Profiles & Diagnostics**, continuing with **Pass 4** (profiles, login and diagnostics).
+- **Current baseline:** `v0.3` — Phases 0–2 (Passes 0–4) complete. The CLI supports HTTP and TCP forwards, an authenticated HTTP/SOCKS5 proxy, reverse sharing, exit nodes, profiles, login assistance and peer diagnostics.
+- **Next up:** **Phase 3 — Live Control Plane & Embedded Dashboard**, starting with **Pass 5** (runtime tunnel manager and local API).
 
 ### Binary Size Baseline & Guideline
 
 Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 
-| Build configuration | Size (MB) | Delta vs. baseline | Notes |
+| Build configuration | Size (MiB) | Delta vs. baseline | Notes |
 |---|---:|---:|---|
 | Standard dev build (`v0.1`) | 31.49 | baseline | Debug symbols + unused Tailscale modules |
 | Stripped (`v0.1`, `-ldflags="-s -w"`) | 21.88 | -30.5% | Same runtime behavior |
 | Slim (`v0.1`, `-Slim`: stripped + `ts_omit_*` tags) | 17.20 | -45.4% | Drops webclient, AWS/Kube/BGP/Drive/SSH/Taildrop/TPM/logtail/Linux subsystems; keeps WireGuard, direct UDP NAT traversal, MagicDNS, GRO, system-proxy fallback, netmap cache, exit nodes |
 | Slim (`v0.2`, Phase 1 complete) | 17.32 | -45.0% | +0.12 MB vs. `v0.1` slim; also verified on Linux (`go test -race`) |
+| Slim (Pass 3) | 18.72 | -40.6% | +1.40 MiB vs. `v0.2` including ACME and the proxy mux |
+| Slim (`v0.3`, Phase 2 complete) | 18.80 | -40.3% | +0.08 MiB for profiles, login and diagnostics |
 
 **Size guideline:** Slim builds stay lean by using `ts_omit_*` and low-dependency discipline, and every pass records its measured size to catch unexpected dependency bloat. Size targets are **soft sanity checks** — never hard ceilings that block useful features.
 
@@ -26,7 +28,7 @@ Work is organized into six logical **Phases** (shippable milestones `v0.1` throu
 |---|---:|---|:---:|---|---|---|
 | **Phase 0: Foundation & Baseline** | `v0.1` | Pass 0 | Completed | Repo scaffold, v0.1 prototype, slim build scripts, ADRs | Baseline build | 17.20 MB |
 | **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Completed | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | 17.32 MB |
-| **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | In progress | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, `-preserve-host`, saved JSON profiles (Windows/Linux/macOS), clean login/log hygiene + `-open`, `-peers` & `-ping` | Slim-tag check (`ListenTLS`) | Soft bloat check |
+| **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Completed | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, `-preserve-host`, saved JSON profiles (Windows/Linux/macOS), clean login/log hygiene + `-open`, `-peers` & `-ping` | Slim TLS handshake verified | 18.80 MiB |
 | **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Pending | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | Soft bloat check |
 | **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Pending | Zero-CGo Windows tray + Linux autostart (`systemd --user` / XDG) & tray/headless parity, single-instance handoff, crash-safe opt-in per-user PAC | Registry/crash-recovery review + cross-compile | Soft bloat check |
 | **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Pending | GitHub Actions CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, Windows & Linux user guides | Release & doc verification | Soft bloat check |
@@ -109,7 +111,7 @@ go test ./...
 
 ---
 
-## Phase 2: Power-User Networking, Profiles & Diagnostics [In progress] (`v0.3`)
+## Phase 2: Power-User Networking, Profiles & Diagnostics [Completed] (`v0.3`)
 
 *Depends on: Phase 1.*
 *Goal:* Deliver a feature-complete zero-admin CLI across Windows, Linux, and macOS by unlocking capabilities already inside `tailscale.com` (SOCKS5+HTTP mux, reverse sharing, exit nodes) alongside `-preserve-host`, saved profiles, cleaner onboarding/log hygiene, and direct-vs-DERP diagnostics.
@@ -131,7 +133,7 @@ go test ./...
 
 **Verified on Linux, Go 1.27.4.** Vet, unit tests, race detection, slim-tag tests and CGO-disabled amd64 builds for Linux, Windows (PowerShell) and macOS passed. Windows slim measured 18.72 MiB (+1.40 MiB from the 17.32 MiB baseline). A local two-node test exercised both proxy protocols, exit routing, reverse TCP sharing, Host preservation and shutdown. A separate slim-tag `ListenTLS` handshake with a test issuer passed with ACME enabled and Serve omitted. Public certificate issuance was outside the test.
 
-### Pass 4: Saved Profiles, Clean First-Run Login & Peer Diagnostics [Pending]
+### Pass 4: Saved Profiles, Clean First-Run Login & Peer Diagnostics [Completed]
 
 *Depends on: Pass 3 (so saved profile schemas cover `-http`, `-tcp`, `-proxy` + auth, `-expose`, `-exit-node`, and `-preserve-host` without schema churn).*
 *Package ownership:* `internal/config/`, `internal/node/`, `cmd/taildock/`.
@@ -142,6 +144,8 @@ go test ./...
 | 4.2 | **Cleaner first-run login, `-open` & log hygiene:** deduplicate `tsnet`'s repeated 5-second auth URL spam, print the login URL cleanly once, add `-open` to launch it automatically in the default browser (Windows/Linux/macOS), and suppress harmless non-admin Windows `ipconfig /flushdns` log noise in non-verbose mode | S |
 | 4.3 | **Peer & latency diagnostics:** upgrade `-peers` to show direct UDP vs. DERP relay status, shared-from-another-tailnet badge, and OS; add `-ping <host>` using `LocalClient.Ping` | S |
 | 4.4 | **Config & diagnostics tests:** unit tests for cross-platform profile loading, validation, and CLI-override merging, auth URL deduplication, log filtering, and `-peers` / `-ping` formatting | S |
+
+**Verified on Linux, Go 1.27.4.** Vet, 212 tests and subtests with none skipped, race detection, slim-tag tests and the three amd64 builds passed. Windows slim measured 18.80 MiB. A local test control server and two nodes exercised profile overrides, authenticated HTTP and SOCKS5, exit routing, reverse forwarding, direct and relay-only ping, and one login message and launcher call across repeated prompts. The launcher was a test double. Windows and macOS runtime behavior and production sign-in remain unverified.
 
 **Phase 2 exit:** Feature-complete zero-admin CLI across Windows, Linux, and macOS supporting outbound HTTP/WS/TCP forwards (`-preserve-host`), combined SOCKS5+HTTP proxy, reverse sharing, exit nodes, saved profiles, clean first-run login & log hygiene, and direct-vs-DERP diagnostics.
 
