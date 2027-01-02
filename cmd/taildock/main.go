@@ -11,9 +11,11 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
@@ -22,17 +24,32 @@ import (
 	"github.com/rvyyv-n/taildock/internal/api"
 	"github.com/rvyyv-n/taildock/internal/config"
 	"github.com/rvyyv-n/taildock/internal/forward"
+	"github.com/rvyyv-n/taildock/internal/lifecycle"
 	"github.com/rvyyv-n/taildock/internal/lock"
 	"github.com/rvyyv-n/taildock/internal/manager"
 	"github.com/rvyyv-n/taildock/internal/node"
 	"github.com/rvyyv-n/taildock/internal/proxy"
+	"github.com/rvyyv-n/taildock/internal/tray"
 	"github.com/rvyyv-n/taildock/internal/ui"
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	args := os.Args[1:]
+	explorer := len(args) == 0 && explorerLaunch()
+	if explorer {
+		args = []string{"-desktop"}
+	}
+	// Generated launchers always put these switches before config or profile values.
+	silent := explorer || (len(args) >= 2 && args[0] == "-desktop" && args[1] == "-at-sign-in")
+	if silent {
+		hideOwnConsole()
+	}
+	if err := run(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
+		}
+		if silent {
+			startupError(err)
 		}
 		var usageErr *flagError
 		if errors.As(err, &usageErr) {
@@ -69,14 +86,36 @@ func run(args []string) error {
 		return &flagError{err: err}
 	}
 
+	if (cfg.AtSignIn || cfg.Autostart == "enable" || cfg.Autostart == "systemd") && !filepath.IsAbs(cfg.StateDir) {
+		return &flagError{err: errors.New("sign-in requires an absolute state directory because the working directory may change")}
+	}
+	if cfg.Autostart != "" {
+		if err := lifecycle.ConfigureAutostart(cfg); err != nil {
+			return err
+		}
+		fmt.Println("Updated sign-in settings.")
+		return nil
+	}
 	for _, w := range cfg.Warnings {
 		fmt.Fprintln(os.Stderr, w)
 	}
 
+	if cfg.AtSignIn {
+		// The service journal must not capture login links or debug traffic.
+		cfg.Verbose = false
+	}
 	restoreLogFilter := node.InstallStdLogFilter(cfg.Verbose)
 	defer restoreLogFilter()
 
 	stateLock, err := lock.Acquire(cfg.StateDir)
+	if errors.Is(err, lock.ErrAlreadyLocked) && cfg.UI && !cfg.AtSignIn && !cfg.ListPeers && cfg.PingTarget == "" {
+		handoffCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if e := lifecycle.RequestHandoff(handoffCtx, cfg.StateDir); e != nil {
+			return fmt.Errorf("%w (could not open dashboard: %v)", err, e)
+		}
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -116,7 +155,7 @@ func run(args []string) error {
 			if mgr != nil {
 				mgr.SetAuthURL(authURL)
 			}
-			if cfg.OpenBrowser {
+			if cfg.OpenBrowser && !cfg.AtSignIn {
 				if err := node.OpenBrowser(authURL); err != nil {
 					fmt.Fprintf(os.Stderr, "Could not open browser automatically: %v\n", err)
 				}
@@ -124,8 +163,12 @@ func run(args []string) error {
 		}
 	}
 	userLogf := node.NewUserLogf(node.UserLogOptions{
-		Verbose:   cfg.Verbose,
-		Output:    func(line string) { fmt.Println(line) },
+		Verbose: cfg.Verbose,
+		Output: func(line string) {
+			if !cfg.AtSignIn {
+				fmt.Println(line)
+			}
+		},
 		OnAuthURL: onAuthURL,
 	})
 
@@ -193,7 +236,28 @@ func run(args []string) error {
 			<-apiDone
 		}()
 
-		fmt.Printf("Local dashboard:        %s\n", apiSrv.DashboardURL())
+		open := func() error { return node.OpenBrowser(apiSrv.DashboardURL()) }
+		handoff, err := lifecycle.ServeHandoff(cfg.StateDir, open)
+		if err != nil {
+			return fmt.Errorf("listen for dashboard requests: %w", err)
+		}
+		defer handoff.Close()
+		if !cfg.AtSignIn {
+			fmt.Printf("Local dashboard:        %s\n", apiSrv.DashboardURL())
+		}
+		if cfg.Desktop && !cfg.NoTray {
+			closeTray, trayErr := tray.Start(ctx, tray.Options{Manager: mgr, Open: open, Quit: stop})
+			if trayErr == nil {
+				defer closeTray()
+			} else {
+				log.Printf("Tray unavailable: %v", trayErr)
+				if !cfg.AtSignIn {
+					if err := open(); err != nil {
+						log.Printf("Open the printed dashboard link manually: %v", err)
+					}
+				}
+			}
+		}
 	}
 
 	var notes []string
@@ -212,7 +276,12 @@ func run(args []string) error {
 	}
 	fmt.Printf("Starting userspace Tailscale node %q%s (state: %s)...\n", cfg.Hostname, modeNote, cfg.StateDir)
 
-	status, err := srv.Up(ctx)
+	var status *ipnstate.Status
+	if cfg.Desktop {
+		status, err = lifecycle.Up(ctx, srv)
+	} else {
+		status, err = srv.Up(ctx)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nStartup canceled.")
@@ -269,8 +338,10 @@ func run(args []string) error {
 		return err
 	}
 
-	printInitialManagedSummary(mgr, selfDNS, selfIPs)
-	fmt.Println("Press Ctrl+C to stop.")
+	if !cfg.AtSignIn {
+		printInitialManagedSummary(mgr, selfDNS, selfIPs)
+		fmt.Println("Press Ctrl+C to stop.")
+	}
 
 	select {
 	case <-ctx.Done():

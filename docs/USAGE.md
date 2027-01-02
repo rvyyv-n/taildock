@@ -85,6 +85,27 @@ Open the exact URL from the terminal. The part after `#` grants control of this 
 
 Editing a running tunnel closes its current connections. The other tunnels stay up. Closing the browser leaves taildock running. Press **Ctrl+C** in the terminal to stop it.
 
+## Use the desktop companion
+
+Double-click taildock.exe in Windows Explorer or run `taildock -desktop`. Click the icon to open the dashboard. Use its menu to toggle individual listeners or quit. Windows and Linux use the same running rules as the dashboard. Linux needs a StatusNotifier host for the icon. Without a tray, an interactive desktop launch tries the default browser and prints the private dashboard link. Use `-desktop -no-tray` for just the printed link, or keep using the CLI without desktop mode.
+
+Launching with `-desktop` or `-ui` again for the same state directory asks the owner to open its dashboard. This does not apply new flags or switch profiles. Use the same `-config` and `-profile` if the profile selects a different state directory. A headless owner still reports a lock conflict.
+
+### Connect at sign-in
+
+Save a profile first. If it specifies a state directory, use an absolute path. Run these commands from the copy of taildock you intend to keep.
+
+```sh
+taildock -autostart enable -profile work
+taildock -autostart disable
+```
+
+The first command adds a shortcut in your Windows Startup folder or a Linux XDG autostart entry. On Linux, `taildock -autostart systemd -profile work` selects a systemd user service instead. The second command removes taildock's sign-in entry. Neither command starts a connection or changes a running session.
+
+The launcher stores the executable path, config path and profile name. It reads that profile again at sign-in without opening the browser. A missing or invalid selection leaves all tunnels off. Sign-in errors appear in the terminal or user service log, with a desktop notification when available. If authentication is required, open the dashboard from the tray or launch the same desktop profile again.
+
+Offline startup waits for connectivity. During an interruption, enabled listeners remain in place so new connections work when the path returns. Reconnect any interrupted client sessions. Manually stopped rules stay off until you start them or reload the profile.
+
 ## Save and reuse profiles
 
 Choose **Save profile** to update the active profile or create a new one. Saving records the running tunnels and exit selection. Stopped rules remain available only for this session. All running HTTP tunnels must share the same **Preserve Host** and **Rewrite Origin** settings to fit in one profile.

@@ -75,7 +75,7 @@ async function api(path, method = 'GET', body) {
   });
   if (res.status === 401) {
     expired = true;
-    gate('Session expired', 'Open the latest dashboard link from the taildock terminal.');
+    gate('Session expired', 'Reopen the dashboard from the tray or use the latest link from the terminal.');
     throw Error('Session expired');
   }
   const data = await res.json();
@@ -161,10 +161,10 @@ function renderNode() {
   $('copy').hidden = !ip;
   $('copy').replaceChildren(ip || '', icon('copy'));
   const connected = !offline && s.state === 'running';
-  $('connection').textContent = connected ? 'Connected' : 'Offline';
+  $('connection').textContent = connected ? 'Connected' : offline ? 'Offline' : 'Reconnecting…';
   $('connection').classList.toggle('offline', !connected);
   const warning = offline ? 'Connection lost. Showing the last update while taildock reconnects.' :
-    [s.warning, s.exit_node?.warning, ...(s.health || [])].filter(Boolean).join(' ');
+    [connected ? '' : 'Waiting for the network. Enabled tunnels will reconnect automatically.', s.warning, s.exit_node?.warning, ...(s.health || [])].filter(Boolean).join(' ');
   $('warning').textContent = warning;
   $('warning').hidden = !warning;
   const choices = new Map([['','None'],['auto:any','Automatic']]);
@@ -297,9 +297,15 @@ async function refresh() {
   try {
     const s = await api('status');
     if (current !== generation) return;
+    if (s.state === 'needs_machine_auth') {
+      gate('Waiting for approval', 'Ask your tailnet administrator to approve ' + s.hostname + '. This page will update automatically.');
+      return;
+    }
     if (!s.ready || s.state === 'needs_login') {
-      gate(s.auth_url ? 'Sign in to Tailscale' : 'Connecting…',
-        s.auth_url ? 'Connect ' + s.hostname + ' to your tailnet. This page will update automatically.' : 'Waiting for ' + s.hostname + ' to connect.', s.auth_url);
+      const login = s.state === 'needs_login' || s.auth_url;
+      gate(login ? 'Sign in to Tailscale' : 'Connecting…',
+        s.auth_url ? 'Connect ' + s.hostname + ' to your tailnet. This page will update automatically.' :
+          login ? 'Waiting for the sign-in link. Check your internet connection.' : 'Waiting for ' + s.hostname + ' to connect. Retrying automatically.', s.auth_url);
       return;
     }
     const [t, p, log] = await Promise.all([api('tunnels'),api('peers'),paused ? null : api('events')]);
@@ -307,7 +313,7 @@ async function refresh() {
     statusInfo = s;
     rules = t.tunnels || [];
     peers = p.peers || [];
-    offline = s.state !== 'running';
+    offline = false;
     if (!paused && log) events = log.events;
     renderNode();
     traffic();
