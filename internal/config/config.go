@@ -52,6 +52,8 @@ type ExposeForward struct {
 
 // Config holds the parsed and validated CLI configuration.
 type Config struct {
+	ConfigPath       string
+	ProfileName      string
 	Hostname         string
 	HostnameExplicit bool
 	StateDir         string
@@ -65,9 +67,11 @@ type Config struct {
 	ExitNode         string
 	ExitNodeExplicit bool
 	ListPeers        bool
+	PingTarget       string
 	RewriteOrigin    bool
 	PreserveHost     bool
 	Private          bool
+	OpenBrowser      bool
 	Verbose          bool
 	Warnings         []string
 }
@@ -179,6 +183,8 @@ func parseFlagsWithEnv(
 	}
 
 	var (
+		configPathRaw  string
+		profileNameRaw string
 		hostname       string
 		stateDir       string
 		httpSpecs      stringSlice
@@ -190,26 +196,32 @@ func parseFlagsWithEnv(
 		proxyPass      string
 		exitNodeRaw    string
 		listPeers      bool
+		pingTargetRaw  string
 		rewriteOrigin  bool
 		preserveHost   bool
 		privateMode    bool
+		openBrowser    bool
 		verbose        bool
 	)
 
+	fs.StringVar(&configPathRaw, "config", "", "Path to JSON config file (default: per-user taildock/config.json; pass \"\" to disable)")
+	fs.StringVar(&profileNameRaw, "profile", "", "Named profile from config file to load (overrides config \"default\"; pass \"\" to disable)")
 	fs.StringVar(&hostname, "hostname", "", "Tailscale node name for this userspace bridge (default: <host>-taildock, or 'taildock' with -private)")
 	fs.StringVar(&stateDir, "state-dir", defaultStateDir(getenv, userConfigDir), "Directory to persist Tailscale login state")
 	fs.Var(&httpSpecs, "http", "HTTP/HTTPS+WebSocket reverse proxy: [localPort=]http(s)://tailnet-host[:port] (repeatable)")
 	fs.Var(&tcpSpecs, "tcp", "Raw TCP port forward: localPort=tailnet-host:port (repeatable)")
 	fs.Var(&exposeSpecs, "expose", "Expose a local service onto the tailnet over TCP: [remotePort=]target (default target host 127.0.0.1, repeatable)")
 	fs.Var(&exposeTLSSpecs, "expose-tls", "Expose a local service onto the tailnet with Tailscale HTTPS TLS: [remotePort=]target (default target host 127.0.0.1, repeatable)")
-	fs.StringVar(&proxyRaw, "proxy", "", "Local combined SOCKS5 + HTTP/HTTPS proxy address (e.g. 127.0.0.1:1055)")
+	fs.StringVar(&proxyRaw, "proxy", "", "Local combined SOCKS5 + HTTP/HTTPS proxy address (e.g. 127.0.0.1:1055; pass \"\" to disable)")
 	fs.StringVar(&proxyUser, "proxy-user", "", "Optional username for SOCKS5 and HTTP proxy authentication (requires -proxy-pass)")
 	fs.StringVar(&proxyPass, "proxy-pass", "", "Optional password for SOCKS5 and HTTP proxy authentication (requires -proxy-user)")
 	fs.StringVar(&exitNodeRaw, "exit-node", "", "Route outbound traffic through a tailnet exit node (peer IP, MagicDNS name, hostname, or auto:any; pass \"\" to clear)")
-	fs.BoolVar(&listPeers, "peers", false, "Print reachable tailnet peers after connecting (exits immediately if no forwards/expose/proxy are set)")
+	fs.BoolVar(&listPeers, "peers", false, "Print reachable tailnet peers with OS, route, and shared status (exits immediately if no listeners are requested)")
+	fs.StringVar(&pingTargetRaw, "ping", "", "Ping a tailnet peer by IP, MagicDNS name, or hostname and report direct/DERP latency (exits immediately if no listeners are requested)")
 	fs.BoolVar(&rewriteOrigin, "rewrite-origin", true, "Rewrite Origin header on -http reverse proxies to match upstream")
 	fs.BoolVar(&preserveHost, "preserve-host", false, "Preserve incoming Host header on -http reverse proxies instead of rewriting it to the upstream host")
 	fs.BoolVar(&privateMode, "private", false, "Privacy / relay-only mode: force DERP relays, omit LAN IPs, disable UPnP/NAT-PMP, scrub host metadata")
+	fs.BoolVar(&openBrowser, "open", false, "Automatically open the first-run login URL in the default browser")
 	fs.BoolVar(&verbose, "verbose", false, "Print verbose tsnet debug logs")
 
 	fs.Usage = func() {
@@ -217,7 +229,9 @@ func parseFlagsWithEnv(
 		fmt.Fprintf(out, "taildock: portable, zero-admin userspace client for Tailscale\n\n")
 		fmt.Fprintf(out, "Examples:\n")
 		fmt.Fprintf(out, "  taildock -peers\n")
-		fmt.Fprintf(out, "  taildock -http 3774=http://friend-host:3773\n")
+		fmt.Fprintf(out, "  taildock -ping friend-host\n")
+		fmt.Fprintf(out, "  taildock -profile work\n")
+		fmt.Fprintf(out, "  taildock -open -http 3774=http://friend-host:3773\n")
 		fmt.Fprintf(out, "  taildock -preserve-host -http 3774=https://friend-host.tailxxxx.ts.net\n")
 		fmt.Fprintf(out, "  taildock -tcp 2222=100.x.y.z:22\n")
 		fmt.Fprintf(out, "  taildock -proxy 127.0.0.1:1055\n")
@@ -233,25 +247,99 @@ func parseFlagsWithEnv(
 		return nil, err
 	}
 	if fs.NArg() > 0 {
-		return nil, fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
+		return nil, errors.New("unexpected positional arguments")
 	}
 
-	hostnameExplicit := false
-	exitNodeExplicit := false
-	proxyUserExplicit := false
-	proxyPassExplicit := false
+	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "hostname":
-			hostnameExplicit = true
-		case "exit-node":
-			exitNodeExplicit = true
-		case "proxy-user":
-			proxyUserExplicit = true
-		case "proxy-pass":
-			proxyPassExplicit = true
-		}
+		setFlags[f.Name] = true
 	})
+
+	var pingTarget string
+	if setFlags["ping"] {
+		pingTarget = strings.TrimSpace(pingTargetRaw)
+		if pingTarget == "" {
+			return nil, errors.New("invalid -ping: must specify a peer hostname or Tailscale IP")
+		}
+	}
+
+	loadedConfigPath, activeProfileName, activeProfile, err := resolveProfile(
+		setFlags["config"], configPathRaw,
+		setFlags["profile"], profileNameRaw,
+		getenv, userConfigDir,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Diagnostics-only invocations (-peers or -ping) inherit node identity and
+	// connection settings from the active profile, but never inherit implicit
+	// profile listeners or exit-node mutations so diagnostic checks cannot
+	// unexpectedly bind local ports or start reverse -expose shares.
+	diagMode := listPeers || pingTarget != ""
+	outbound := len(httpSpecs) > 0 || len(tcpSpecs) > 0 || proxyRaw != ""
+
+	hostnameExplicit := setFlags["hostname"]
+	exitNodeExplicit := setFlags["exit-node"]
+	proxyExplicit := setFlags["proxy"]
+
+	if activeProfile != nil {
+		if !setFlags["hostname"] && activeProfile.Hostname != nil {
+			hostname = *activeProfile.Hostname
+			hostnameExplicit = true
+		}
+		if !setFlags["state-dir"] && activeProfile.StateDir != nil {
+			stateDir = *activeProfile.StateDir
+		}
+		if !setFlags["rewrite-origin"] && activeProfile.RewriteOrigin != nil {
+			rewriteOrigin = *activeProfile.RewriteOrigin
+		}
+		if !setFlags["preserve-host"] && activeProfile.PreserveHost != nil {
+			preserveHost = *activeProfile.PreserveHost
+		}
+		if !setFlags["private"] && activeProfile.Private != nil {
+			privateMode = *activeProfile.Private
+		}
+		if !setFlags["open"] && activeProfile.Open != nil {
+			openBrowser = *activeProfile.Open
+		}
+		if !setFlags["verbose"] && activeProfile.Verbose != nil {
+			verbose = *activeProfile.Verbose
+		}
+
+		if !diagMode {
+			if !setFlags["http"] && activeProfile.HTTP != nil {
+				httpSpecs = append(stringSlice(nil), (*activeProfile.HTTP)...)
+			}
+			if !setFlags["tcp"] && activeProfile.TCP != nil {
+				tcpSpecs = append(stringSlice(nil), (*activeProfile.TCP)...)
+			}
+			if !setFlags["expose"] && activeProfile.Expose != nil {
+				exposeSpecs = append(stringSlice(nil), (*activeProfile.Expose)...)
+			}
+			if !setFlags["expose-tls"] && activeProfile.ExposeTLS != nil {
+				exposeTLSSpecs = append(stringSlice(nil), (*activeProfile.ExposeTLS)...)
+			}
+			if !setFlags["proxy"] && activeProfile.Proxy != nil {
+				proxyRaw = *activeProfile.Proxy
+				proxyExplicit = true
+			}
+		}
+		// Diagnostic output must not change the credentials or route of an
+		// explicitly requested proxy, even when profile listeners are skipped.
+		if proxyRaw != "" || (!diagMode && !setFlags["proxy"]) {
+			if !setFlags["proxy-user"] && activeProfile.ProxyUser != nil {
+				proxyUser = *activeProfile.ProxyUser
+			}
+			if !setFlags["proxy-pass"] && activeProfile.ProxyPass != nil {
+				proxyPass = *activeProfile.ProxyPass
+			}
+		}
+		if (!diagMode || outbound) && !exitNodeExplicit && activeProfile.ExitNode != nil {
+			exitNodeRaw = *activeProfile.ExitNode
+			exitNodeExplicit = true
+		}
+	}
 
 	hostname = strings.TrimSpace(hostname)
 	if hostnameExplicit {
@@ -274,20 +362,28 @@ func parseFlagsWithEnv(
 		return nil, errors.New("invalid -exit-node: must not be whitespace-only (pass \"\" to clear)")
 	}
 
+	if proxyRaw != "" && strings.TrimSpace(proxyRaw) == "" {
+		return nil, errors.New("invalid -proxy: must not be whitespace-only (pass \"\" to disable)")
+	}
+
 	cfg := &Config{
+		ConfigPath:       loadedConfigPath,
+		ProfileName:      activeProfileName,
 		Hostname:         hostname,
 		HostnameExplicit: hostnameExplicit,
 		StateDir:         stateDir,
 		ExitNode:         exitNode,
 		ExitNodeExplicit: exitNodeExplicit,
 		ListPeers:        listPeers,
+		PingTarget:       pingTarget,
 		RewriteOrigin:    rewriteOrigin,
 		PreserveHost:     preserveHost,
 		Private:          privateMode,
+		OpenBrowser:      openBrowser,
 		Verbose:          verbose,
 	}
 
-	if len(httpSpecs) == 0 && len(tcpSpecs) == 0 && len(exposeSpecs) == 0 && len(exposeTLSSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !listPeers {
+	if !proxyExplicit && len(httpSpecs) == 0 && len(tcpSpecs) == 0 && len(exposeSpecs) == 0 && len(exposeTLSSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !diagMode {
 		proxyRaw = DefaultProxyAddr
 	}
 
@@ -396,7 +492,7 @@ func parseFlagsWithEnv(
 		}
 	}
 
-	if err := validateProxyAuth(proxyUser, proxyPass, proxyUserExplicit, proxyPassExplicit, cfg.ProxyAddr != ""); err != nil {
+	if err := validateProxyAuth(proxyUser, proxyPass, cfg.ProxyAddr != ""); err != nil {
 		return nil, err
 	}
 	cfg.ProxyUser = proxyUser
@@ -405,8 +501,67 @@ func parseFlagsWithEnv(
 	return cfg, nil
 }
 
-func validateProxyAuth(user, pass string, userExplicit, passExplicit, hasProxy bool) error {
-	authRequested := user != "" || pass != "" || userExplicit || passExplicit
+func resolveProfile(
+	configExplicit bool, configPathRaw string,
+	profileExplicit bool, profileNameRaw string,
+	getenv func(string) string,
+	userConfigDir func() (string, error),
+) (configPath, profileName string, profile *Profile, err error) {
+	if configExplicit && configPathRaw != "" && strings.TrimSpace(configPathRaw) == "" {
+		return "", "", nil, errors.New(`invalid -config: must not be whitespace-only (pass "" to disable)`)
+	}
+	if profileExplicit && profileNameRaw != "" && strings.TrimSpace(profileNameRaw) == "" {
+		return "", "", nil, errors.New(`invalid -profile: must not be whitespace-only (pass "" to disable)`)
+	}
+
+	cfgPath := strings.TrimSpace(configPathRaw)
+	profName := strings.TrimSpace(profileNameRaw)
+
+	// Explicitly disabled config loading via -config "".
+	if configExplicit && cfgPath == "" {
+		if profName != "" {
+			return "", "", nil, fmt.Errorf("profile %q cannot be loaded when -config is empty", profName)
+		}
+		return "", "", nil, nil
+	}
+
+	if !configExplicit {
+		if profileExplicit && profName == "" {
+			return "", "", nil, nil
+		}
+		cfgPath = defaultConfigPath(getenv, userConfigDir)
+		if cfgPath == "" {
+			if profName != "" {
+				return "", "", nil, fmt.Errorf("profile %q requested, but no user config directory is available (specify -config)", profName)
+			}
+			return "", "", nil, nil
+		}
+	}
+
+	cf, err := LoadConfigFile(cfgPath)
+	if err != nil {
+		if !configExplicit && profName == "" && errors.Is(err, os.ErrNotExist) {
+			return "", "", nil, nil
+		}
+		return "", "", nil, err
+	}
+
+	selected := cf.Default
+	if profileExplicit {
+		selected = profName
+	}
+	if selected == "" {
+		return cfgPath, "", nil, nil
+	}
+	p, err := lookupProfile(cf, selected)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("config %s: %w", cfgPath, err)
+	}
+	return cfgPath, selected, &p, nil
+}
+
+func validateProxyAuth(user, pass string, hasProxy bool) error {
+	authRequested := user != "" || pass != ""
 	if !authRequested {
 		return nil
 	}
