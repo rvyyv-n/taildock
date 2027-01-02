@@ -2,8 +2,8 @@
 
 ## Where things stand
 
-- **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) complete locally. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
-- **Next up:** Phase 4, starting with Pass 7 (desktop companion).
+- **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) merged into main. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
+- **In progress:** Phase 4, Pass 7 (desktop companion). Pass 8 follows lifecycle verification.
 
 ### Binary Size Baseline & Guideline
 
@@ -32,7 +32,7 @@ Work is organized into six logical **Phases** (shippable milestones `v0.1` throu
 | **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Completed | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | 17.32 MB |
 | **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Completed | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, `-preserve-host`, saved JSON profiles (Windows/Linux/macOS), clean login/log hygiene + `-open`, `-peers` & `-ping` | Slim TLS handshake verified | 18.80 MiB |
 | **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Completed | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | 19.12 MiB |
-| **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Pending | Zero-CGo Windows tray + Linux autostart (`systemd --user` / XDG) & tray/headless parity, single-instance handoff, crash-safe opt-in per-user PAC | Registry/crash-recovery review + cross-compile | Soft bloat check |
+| **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | In progress | Windows & Linux tray and headless modes, opt-in profile activation at sign-in, network recovery, single-instance handoff, crash-safe opt-in per-user PAC | Registry/crash-recovery review + cross-compile | Soft bloat check |
 | **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Pending | GitHub Actions CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, Windows & Linux user guides | Release & doc verification | Soft bloat check |
 
 > **Scheduling note:** Phases execute linearly (`Phase 0 → 1 → 2 → 3 → 4 → 5`). Task `9.1` (GitHub Actions CI) has no dependency on Phases 2–4 and may optionally be pulled forward anytime after Pass 1.
@@ -198,12 +198,12 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 
 ---
 
-## Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC [Pending] (`v0.5`)
+## Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC [In progress] (`v0.5`)
 
 *Depends on: Phase 3.*
 *Goal:* Deliver a zero-admin desktop companion on Windows and Linux (native tray / headless lifecycle, user-scope autostart, single-instance handoff) plus optional crash-safe per-user PAC auto-routing so browsers and Electron apps (including T3 Code) can resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding.
 
-### Pass 7: Native System Tray & Zero-Admin Autostart (Windows & Linux) [Pending]
+### Pass 7: Native System Tray & Zero-Admin Autostart (Windows & Linux) [In progress]
 
 *Depends on: Pass 6.*
 *Package ownership:* `internal/tray/` (Windows build-tagged + Linux StatusNotifier/headless support + macOS stub), `internal/lifecycle/`, `cmd/taildock/`.
@@ -212,9 +212,13 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 |:---|:---|:---:|
 | 7.1 | **Windows & Linux tray / desktop companion:** zero-CGo Windows system tray icon (status indicator, open dashboard, quick toggle saved tunnels/proxy, quit) plus Linux desktop parity (clean headless/dashboard-launcher mode and optional zero-root StatusNotifier/tray integration, with `-no-tray` always available) | M |
 | 7.2 | **Zero-admin user autostart & single-instance handoff:** optional `shell:startup` shortcut toggle on Windows, optional `systemd --user` service unit / XDG `~/.config/autostart/taildock.desktop` helper on Linux (zero root), and cross-platform single-instance handoff so a second launch opens/focuses the running dashboard instead of failing on the state lockfile | M |
-| 7.3 | **Lifecycle & cross-compile tests:** unit tests for single-instance handoff and Windows/Linux autostart helpers, plus `CGO_ENABLED=0` cross-compile checks for Windows, Linux, and macOS | S |
+| 7.3 | **Automatic profile activation:** let users choose a saved profile to connect at sign-in without opening the dashboard. Make this opt-in. If the selected profile is missing or invalid, show an error and leave tunnels off instead of loading another profile. | S |
+| 7.4 | **Network recovery:** handle offline sign-in and network interruptions. When connectivity returns, automatically restore service for enabled tunnels with backoff on transient failures. Respect manual stops and show when sign-in is required. | M |
+| 7.5 | **Lifecycle & cross-compile tests:** cover single-instance handoff, Windows/Linux autostart, profile selection, offline startup and network loss/recovery, plus `CGO_ENABLED=0` cross-compile checks for Windows, Linux, and macOS | S |
 
 **Pass 7 acceptance:** Double-clicking `taildock.exe` runs cleanly in the Windows system tray, Linux users get zero-root `systemd --user` / XDG autostart and desktop/headless parity, single-instance handoff focuses the dashboard cleanly, `-no-tray` preserves headless mode, and Windows/Linux/macOS builds stay green.
+
+On Windows and Linux, enable a saved profile for sign-in and start offline. Bring the network up and verify a new connection through the selected tunnel succeeds without opening the dashboard. Stop one tunnel, interrupt the network, then reconnect. Verify the remaining tunnels accept new connections without duplicate listeners and the stopped tunnel stays off.
 
 ### Pass 8: Crash-Safe Per-User PAC Auto-Routing [Pending]
 
