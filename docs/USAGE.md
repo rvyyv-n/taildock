@@ -1,6 +1,6 @@
 # Using taildock
 
-[Build taildock](../README.md#build-and-run) first. The examples use `taildock` on your PATH. If you're running from the repository root, substitute `.\dist\taildock.exe` on Windows or `./dist/taildock` on macOS and Linux.
+Start with the [Windows and Linux quickstart](QUICKSTART.md) or [build from source](../README.md#build-and-run). The examples use `taildock` on your PATH. If you're running from the repository root, substitute `.\dist\taildock.exe` on Windows or `./dist/taildock` on macOS and Linux.
 
 To install the executable in your user account, run `.\scripts\build.ps1 -Slim -Install` on Windows or `bash scripts/build.sh --slim --install` on macOS and Linux. Both scripts write to `$HOME/.local/bin`. Add that directory to your PATH if needed.
 

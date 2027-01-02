@@ -4,6 +4,8 @@ taildock is a portable, userspace Tailscale client for Windows, macOS, and Linux
 
 taildock joins your tailnet as its own device. You choose which apps use it through local port forwards or a proxy. Your system routes and DNS settings stay unchanged.
 
+[Windows and Linux quickstart](docs/QUICKSTART.md) covers downloads, checksum verification, browser access, SSH and T3 Code. You can also [build from source](#build-and-run).
+
 ## What it does
 
 - **Web and TCP forwarding.** Map a local port to an HTTP or WebSocket app (`-http`) or a TCP service such as SSH or RDP (`-tcp`).
@@ -69,6 +71,7 @@ taildock -ping workstation
 - [Usage guide](docs/USAGE.md) — command-line examples, dashboard, profiles, privacy, and troubleshooting
 - [Design decisions](docs/DECISIONS.md) — architecture, security, and trade-offs
 - [Roadmap](docs/ROADMAP.md) — completed work and planned features
+- [Release process](docs/RELEASING.md) - local builds, CI checks and release tags
 
 ## License
 
