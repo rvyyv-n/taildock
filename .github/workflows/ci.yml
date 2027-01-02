@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: node --check internal/ui/dashboard.js
+      - run: go test ./...
+      - if: runner.os != 'Windows'
+        run: go test -race ./...
+      - if: runner.os == 'Linux'
+        run: dbus-run-session -- go test -race -tags trayintegration ./internal/tray
+      - if: runner.os == 'Windows'
+        run: ./scripts/build.ps1 -Slim
+      - if: runner.os == 'macOS'
+        run: bash scripts/build.sh --slim
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test the slim configuration
+        run: CGO_ENABLED=0 go test -tags "$(paste -sd, scripts/slim-tags.txt)" ./...
+      - name: Build portable binaries and report sizes
+        run: bash scripts/release.sh
