@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -14,9 +15,15 @@ import (
 	"sync"
 	"syscall"
 
+	"tailscale.com/client/local"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tsnet"
+
+	"github.com/rvyyv-n/taildock/internal/api"
 	"github.com/rvyyv-n/taildock/internal/config"
 	"github.com/rvyyv-n/taildock/internal/forward"
 	"github.com/rvyyv-n/taildock/internal/lock"
+	"github.com/rvyyv-n/taildock/internal/manager"
 	"github.com/rvyyv-n/taildock/internal/node"
 	"github.com/rvyyv-n/taildock/internal/proxy"
 )
@@ -42,6 +49,15 @@ type flagError struct {
 
 func (e *flagError) Error() string { return e.err.Error() }
 func (e *flagError) Unwrap() error { return e.err }
+
+type tsnetBackend struct {
+	*tsnet.Server
+	*local.Client
+}
+
+func (b *tsnetBackend) Dial(ctx context.Context, network, address string) (net.Conn, error) {
+	return b.Server.Dial(ctx, network, address)
+}
 
 func run(args []string) error {
 	cfg, err := config.ParseFlags(args, os.Stderr)
@@ -69,8 +85,8 @@ func run(args []string) error {
 		}
 	}()
 
-	// Pre-bind all local listeners before starting tsnet so port conflicts or
-	// invalid bind addresses fail fast without waiting for Tailscale startup.
+	// Pre-bind all local listeners (including -ui on 127.0.0.1) before starting
+	// tsnet so port conflicts or invalid bind addresses fail fast.
 	bound, err := config.PreBind(cfg, nil)
 	if err != nil {
 		return err
@@ -85,11 +101,24 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var (
+		mgr       *manager.Manager
+		apiSrv    *api.Server
+		apiErrCh  chan error
+		apiDone   chan struct{}
+		transport *http.Transport
+	)
+
 	var onAuthURL func(string)
-	if cfg.OpenBrowser {
+	if cfg.UI || cfg.OpenBrowser {
 		onAuthURL = func(authURL string) {
-			if err := node.OpenBrowser(authURL); err != nil {
-				fmt.Fprintf(os.Stderr, "Could not open browser automatically: %v\n", err)
+			if mgr != nil {
+				mgr.SetAuthURL(authURL)
+			}
+			if cfg.OpenBrowser {
+				if err := node.OpenBrowser(authURL); err != nil {
+					fmt.Fprintf(os.Stderr, "Could not open browser automatically: %v\n", err)
+				}
 			}
 		}
 	}
@@ -106,11 +135,64 @@ func run(args []string) error {
 		Verbose:  cfg.Verbose,
 		UserLogf: userLogf,
 	})
+	// Reverse ownership teardown order (LIFO defers):
+	// API server -> manager/rules -> shared HTTP transport -> tsnet server -> bound listeners -> state lock.
 	defer func() {
 		if err := srv.Close(); err != nil && ctx.Err() == nil {
 			log.Printf("close tsnet server: %v", err)
 		}
 	}()
+	defer func() {
+		if transport != nil {
+			transport.CloseIdleConnections()
+		}
+	}()
+
+	if cfg.UI {
+		uiLn := bound.UI
+		bound.UI = nil
+		uiAddr := uiLn.Addr().String()
+
+		var mgrLogf func(string, ...any)
+		if cfg.Verbose {
+			mgrLogf = log.Printf
+		}
+		mgr = manager.New(manager.Options{
+			Hostname:             cfg.Hostname,
+			Private:              cfg.Private,
+			DefaultRewriteOrigin: cfg.RewriteOrigin,
+			DefaultPreserveHost:  cfg.PreserveHost,
+			ActiveProfile:        cfg.ProfileName,
+			SaveConfigPath:       cfg.SaveConfigPath,
+			UIListenAddr:         uiAddr,
+			Logf:                 mgrLogf,
+		})
+		defer mgr.Shutdown()
+
+		apiSrv, err = api.NewServer(api.Options{
+			Manager:    mgr,
+			ListenAddr: uiAddr,
+		})
+		if err != nil {
+			_ = uiLn.Close()
+			return fmt.Errorf("init control API: %w", err)
+		}
+
+		apiErrCh = make(chan error, 1)
+		apiDone = make(chan struct{})
+		go func() {
+			defer close(apiDone)
+			if serveErr := apiSrv.Serve(uiLn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				apiErrCh <- serveErr
+			}
+		}()
+		defer func() {
+			_ = apiSrv.Shutdown(nil)
+			<-apiDone
+		}()
+
+		fmt.Printf("Control API active:     %s\n", apiSrv.DashboardURL())
+	}
 
 	var notes []string
 	if cfg.ProfileName != "" {
@@ -118,6 +200,9 @@ func run(args []string) error {
 	}
 	if cfg.Private {
 		notes = append(notes, "private relay-only mode")
+	}
+	if cfg.UI {
+		notes = append(notes, "control API")
 	}
 	modeNote := ""
 	if len(notes) > 0 {
@@ -152,6 +237,61 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("tailscale local client: %w", err)
 	}
+
+	if !cfg.UI {
+		return runHeadless(ctx, stop, cfg, srv, client, status, bound, selfDNS, selfIPs)
+	}
+
+	if cfg.ListPeers {
+		fmt.Println("\nTailnet peers:")
+		fmt.Print(node.FormatPeers(node.ExtractPeers(status)))
+	}
+
+	if cfg.PingTarget != "" {
+		if err := runPing(ctx, client, status, cfg); err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("\nPing canceled.")
+				return nil
+			}
+			return err
+		}
+	}
+
+	transport = node.NewHTTPTransport(srv)
+	backend := &tsnetBackend{Server: srv, Client: client}
+	if err := mgr.AttachNodeAndStartInitial(ctx, backend, transport, status, cfg, bound); err != nil {
+		if ctx.Err() != nil {
+			fmt.Println("\nStartup canceled.")
+			return nil
+		}
+		return err
+	}
+
+	printInitialManagedSummary(mgr, selfDNS, selfIPs)
+	fmt.Println("Press Ctrl+C to stop.")
+
+	select {
+	case <-ctx.Done():
+		stop()
+		fmt.Println("\nShutting down...")
+		return nil
+	case serveErr := <-apiErrCh:
+		stop()
+		return fmt.Errorf("control API server error: %w", serveErr)
+	}
+}
+
+func runHeadless(
+	ctx context.Context,
+	stop context.CancelFunc,
+	cfg *config.Config,
+	srv *tsnet.Server,
+	client *local.Client,
+	status *ipnstate.Status,
+	bound *config.BoundListeners,
+	selfDNS string,
+	selfIPs []string,
+) error {
 	if cfg.ExitNodeExplicit || cfg.HasListeners() {
 		exitRes, err := node.ConfigureExitNode(ctx, client, status, node.ExitNodeConfig{
 			Target:   cfg.ExitNode,
@@ -191,25 +331,7 @@ func run(args []string) error {
 	}
 
 	if cfg.PingTarget != "" {
-		pingOpts := node.PingOptions{
-			Count:       node.DefaultPingCount,
-			UntilDirect: true,
-			OnStart: func(label string, ip netip.Addr) {
-				if label != "" && label != ip.String() {
-					fmt.Printf("\nPinging %s (%s)...\n", label, ip)
-				} else {
-					fmt.Printf("\nPinging %s...\n", ip)
-				}
-			},
-			OnResult: func(reply node.PingReply) {
-				fmt.Printf("  %s\n", node.FormatPingReply(reply))
-			},
-		}
-		if cfg.Private {
-			pingOpts.Count = 1
-			pingOpts.UntilDirect = false
-		}
-		if _, err := node.PingPeer(ctx, client, status, cfg.PingTarget, pingOpts); err != nil {
+		if err := runPing(ctx, client, status, cfg); err != nil {
 			if ctx.Err() != nil {
 				fmt.Println("\nPing canceled.")
 				return nil
@@ -236,6 +358,7 @@ func run(args []string) error {
 				TLS:        exp.TLS,
 			}
 		}
+		var err error
 		exposeListeners, err = node.BindExposeListeners(specs, srv)
 		if err != nil {
 			return err
@@ -283,6 +406,7 @@ func run(args []string) error {
 		forward.ServeExpose(ctx, &wg, ln, forward.ExposeOptions{
 			ListenAddr: exp.ListenAddr,
 			TargetAddr: exp.TargetAddr,
+			TLS:        exp.TLS,
 		})
 		if exp.TLS {
 			endpoint := exp.ListenAddr
@@ -329,4 +453,73 @@ func run(args []string) error {
 	wg.Wait()
 	transport.CloseIdleConnections()
 	return nil
+}
+
+func runPing(ctx context.Context, client *local.Client, status *ipnstate.Status, cfg *config.Config) error {
+	pingOpts := node.PingOptions{
+		Count:       node.DefaultPingCount,
+		UntilDirect: true,
+		OnStart: func(label string, ip netip.Addr) {
+			if label != "" && label != ip.String() {
+				fmt.Printf("\nPinging %s (%s)...\n", label, ip)
+			} else {
+				fmt.Printf("\nPinging %s...\n", ip)
+			}
+		},
+		OnResult: func(reply node.PingReply) {
+			fmt.Printf("  %s\n", node.FormatPingReply(reply))
+		},
+	}
+	if cfg.Private {
+		pingOpts.Count = 1
+		pingOpts.UntilDirect = false
+	}
+	_, err := node.PingPeer(ctx, client, status, cfg.PingTarget, pingOpts)
+	return err
+}
+
+func printInitialManagedSummary(mgr *manager.Manager, selfDNS string, selfIPs []string) {
+	selfHost := selfDNS
+	if selfHost == "" && len(selfIPs) > 0 {
+		selfHost = selfIPs[0]
+	}
+	for _, r := range mgr.ListRules() {
+		if r.State != manager.StateRunning {
+			continue
+		}
+		switch r.Type {
+		case manager.RuleHTTP:
+			note := ""
+			if r.PreserveHost {
+				note = " [preserve-host]"
+			}
+			fmt.Printf("HTTP/WS forward active: http://%s -> %s%s\n", r.BoundAddr, r.Target, note)
+		case manager.RuleTCP:
+			fmt.Printf("TCP forward active:     %s -> %s\n", r.BoundAddr, r.Target)
+		case manager.RuleExpose:
+			if r.TLS {
+				endpoint := r.ListenAddr
+				if selfHost != "" {
+					if r.RemotePort == "443" {
+						endpoint = "https://" + selfHost
+					} else {
+						endpoint = "https://" + net.JoinHostPort(selfHost, r.RemotePort)
+					}
+				}
+				fmt.Printf("Tailnet TLS expose:     %s -> %s\n", endpoint, r.Target)
+			} else {
+				endpoint := r.ListenAddr
+				if selfHost != "" {
+					endpoint = net.JoinHostPort(selfHost, r.RemotePort)
+				}
+				fmt.Printf("Tailnet expose active:  %s -> %s\n", endpoint, r.Target)
+			}
+		case manager.RuleProxy:
+			authNote := ""
+			if r.ProxyAuthEnabled {
+				authNote = ", auth enabled"
+			}
+			fmt.Printf("SOCKS5+HTTP proxy:      http://%s (also socks5h://%s%s)\n", r.BoundAddr, r.BoundAddr, authNote)
+		}
+	}
 }

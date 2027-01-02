@@ -223,6 +223,19 @@ Profile keys use the same spelling as the flags, without the leading dash. Use a
 
 Only load files you trust. A profile can share local services with your tailnet. If you store `proxy-user` and `proxy-pass`, the credentials are plaintext. Restrict file access to your account.
 
+### 9. Manage tunnels while the node is running
+
+```sh
+taildock -ui
+taildock -ui -profile work -ui-port 0
+```
+
+Run one command at a time. The first starts the local control server on `127.0.0.1:8282`. The second loads a saved profile and lets the operating system choose an available port. Both honor explicit listener flags and skip the implicit proxy on port 1055. Without `-ui`, the CLI keeps its usual behavior and opens no control port.
+
+Treat the complete URL printed in the terminal as a password. The part after `#` contains the session token and changes each time you launch taildock. Anyone with the token and access to the local port can change tunnels and share services. Keep the terminal private and press Ctrl+C to end the session.
+
+Changes take effect immediately. Saving a profile writes the running rules and exit selection, including any proxy credentials in plaintext. Stopped rules stay in memory until you quit. The default profile selection stays unchanged. Use `-config=` to disable profile access for this run.
+
 <details>
 <summary>All CLI flags &amp; clean uninstall</summary>
 
@@ -239,6 +252,8 @@ Only load files you trust. A profile can share local services with your tailnet.
 | `-preserve-host` | `false` | Keep the incoming Host header on HTTP forwards |
 | `-config` | User config file | Select a JSON profile file |
 | `-profile` | Configured default | Select a named preset |
+| `-ui` | `false` | Enable live control on IPv4 loopback |
+| `-ui-port` | `8282` | Port for `-ui`. Use `0` to choose an available port |
 | `-open` | `false` | Open the sign-in link in your browser |
 | `-peers` | `false` | Show peer OS, sharing and connection status |
 | `-ping` | *(none)* | Check peer latency and connection path by name or IP |
