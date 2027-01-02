@@ -39,7 +39,7 @@ Run `uname -m` to check your CPU. Open a terminal in the download folder. Change
 
 ```sh
 file=taildock-linux-amd64
-grep -F "  $file" SHA256SUMS | sha256sum --check --strict -
+awk -v file="$file" 'NF == 2 && $2 == file' SHA256SUMS | sha256sum --check --strict -
 ```
 
 Continue only if the expected file says **OK**.

@@ -276,6 +276,6 @@ Two builds of the same commit produced six byte-identical binaries and matching 
 | Linux | 26,009,760 | 24,182,944 |
 | macOS | 19,894,032 | 18,551,058 |
 
-**Release checks.** A local stand-in for the GitHub CLI confirmed that the publish step selected six binaries and SHA256SUMS. A moved tag, a modified binary and a missing checksum each blocked publication. No release or tag was created. Run the hosted jobs and finish the Phase 4 native desktop checks before publishing.
+**Release checks.** A local stand-in for the GitHub CLI confirmed that the publish step selected six binaries and SHA256SUMS. A moved tag, a modified binary and a missing checksum each blocked publication. Independent QA found no blockers or major issues. The publish check now looks up the tag explicitly, even if a branch has the same name. The Linux quickstart matches the exact filename so an extra signature file cannot affect verification. Both cases passed local regression checks. No release or tag was created. Run the hosted jobs and finish the Phase 4 native desktop checks before publishing.
 
 **Phase 5 exit:** Public-ready open-source release with automated CI, reproducible cross-platform binaries, verified checksums, and clear user documentation.

@@ -86,7 +86,7 @@ jobs:
         run: |
           files=(taildock-{darwin,linux}-{amd64,arm64} taildock-windows-{amd64,arm64}.exe)
           sha256sum "${files[@]}" | cmp - SHA256SUMS
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$REVISION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)" = "$REVISION"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --generate-notes --title "taildock $GITHUB_REF_NAME" \
             "${files[@]}" SHA256SUMS
