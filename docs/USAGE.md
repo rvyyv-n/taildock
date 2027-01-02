@@ -183,4 +183,4 @@ Login state normally lives alongside the default configuration file. Profiles sh
 | A peer responds to ping but the app fails | Check the service port, the address it listens on, the URL scheme, and the tailnet access rules. |
 | You need more detail | Run `taildock -h` for all flags or add `-verbose` for debug logs. Remove sensitive addresses, tokens, and login links before posting logs. |
 
-To uninstall, stop taildock and remove the executable. Keep your configuration and state directory if you plan to reuse the profiles and login. Removing the entire directory also deletes any profiles stored there.
+Before uninstalling, run `taildock -autostart disable` if you enabled sign-in startup. Turn off automatic browser routing and quit taildock. If it crashed while routing was on, launch it again to restore your proxy settings and check for errors before removing the executable. Keep your configuration and state directory if you plan to reuse the profiles and login. Removing the entire directory also deletes any profiles stored there.

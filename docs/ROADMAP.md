@@ -3,7 +3,7 @@
 ## Where things stand
 
 - **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) merged into main. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
-- **In progress:** Phase 4, Pass 8 (per-user PAC). Pass 7 passed the local verification gate.
+- **Local branch:** Phase 4 (Passes 7 and 8) passed local verification. Independent safety review is required before a PR. Native desktop checks remain open. Phase 5 starts with Pass 9.
 
 ### Binary Size Baseline & Guideline
 
@@ -20,6 +20,7 @@ Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 | Slim (Pass 5) | 19.07 | -39.4% | Live management and authenticated JSON API |
 | Slim (`v0.4`, Phase 3 complete) | 19.12 | -39.3% | +49.5 KiB from Pass 5 for the embedded dashboard and HTTP defaults |
 | Slim (Pass 7) | 19.25 | -38.9% | Desktop sessions and native Windows tray |
+| Slim (Pass 8) | 19.32 | -38.6% | +78 KiB from Pass 7 for automatic routing and recovery |
 
 **Size guideline:** Slim builds stay lean by using `ts_omit_*` and low-dependency discipline, and every pass records its measured size to catch unexpected dependency bloat. Size targets are **soft sanity checks** — never hard ceilings that block useful features.
 
@@ -33,7 +34,7 @@ Work is organized into six logical **Phases** (shippable milestones `v0.1` throu
 | **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Completed | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | 17.32 MB |
 | **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Completed | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, `-preserve-host`, saved JSON profiles (Windows/Linux/macOS), clean login/log hygiene + `-open`, `-peers` & `-ping` | Slim TLS handshake verified | 18.80 MiB |
 | **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Completed | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | 19.12 MiB |
-| **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | In progress | Windows & Linux tray and headless modes, opt-in profile activation at sign-in, network recovery, single-instance handoff, crash-safe opt-in per-user PAC | Registry/crash-recovery review + cross-compile | Soft bloat check |
+| **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Verified locally | Windows & Linux tray and headless modes, opt-in profile activation at sign-in, network recovery, single-instance handoff, crash-safe opt-in per-user PAC | Independent safety review and native desktop checks pending | 19.32 MiB |
 | **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Pending | GitHub Actions CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, Windows & Linux user guides | Release & doc verification | Soft bloat check |
 
 > **Scheduling note:** Phases execute linearly (`Phase 0 → 1 → 2 → 3 → 4 → 5`). Task `9.1` (GitHub Actions CI) has no dependency on Phases 2–4 and may optionally be pulled forward anytime after Pass 1.
@@ -199,10 +200,10 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 
 ---
 
-## Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC [In progress] (`v0.5`)
+## Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC [Verified locally] (`v0.5`)
 
 *Depends on: Phase 3.*
-*Goal:* Deliver a zero-admin desktop companion on Windows and Linux (native tray / headless lifecycle, user-scope autostart, single-instance handoff) plus optional crash-safe per-user PAC auto-routing so browsers and Electron apps (including T3 Code) can resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding.
+*Goal:* Deliver a zero-admin desktop companion on Windows and Linux (native tray / headless lifecycle, user-scope autostart, single-instance handoff) plus optional crash-safe per-user PAC auto-routing so browsers and Electron apps (including T3 Code) can resolve `*.ts.net` and `100.64.0.0/10` directly without manual port forwarding.
 
 ### Pass 7: Native System Tray & Zero-Admin Autostart (Windows & Linux) [Completed]
 
@@ -223,7 +224,7 @@ On Windows and Linux, enable a saved profile for sign-in and start offline. Brin
 
 **Verified on Linux with Go 1.27.4.** All 292 tests and subtests passed in each of the default, race and slim runs with no skips. Linux and Windows vet, JavaScript syntax, a private D-Bus watcher test under race detection and CGO-disabled amd64 slim builds passed. PowerShell built Windows at 20,182,528 bytes (19.25 MiB), Linux measured 25,895,072 bytes and macOS 19,869,072 bytes. Two local nodes tested a delayed control connection at sign-in, both selected forwards, owner handoff via a test launcher, service loss, reconnection, manual stop and shutdown. Settings tests used private files and mocked OS commands. Native Windows execution, graphical tray rendering, live login services and physical network changes still need desktop validation.
 
-### Pass 8: Crash-Safe Per-User PAC Auto-Routing [In progress]
+### Pass 8: Crash-Safe Per-User PAC Auto-Routing [Verified locally]
 
 *Depends on: Pass 7 (tray/dashboard toggle and clean shutdown hooks).*
 *Package ownership:* `internal/pac/`, wiring in `internal/api/`, `internal/tray/`, and `cmd/taildock/`.
@@ -236,7 +237,13 @@ On Windows and Linux, enable a saved profile for sign-in and start offline. Brin
 | 8.2 | **Opt-in per-user PAC registration & crash-safe backup/restore (Windows & Linux):** register `AutoConfigURL` under Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (with backup, graceful/`WM_ENDSESSION` restore, stale-entry startup recovery, and GPO lockout detection) plus optional Linux per-user GNOME `gsettings` / KDE proxy auto-config & shell `HTTP_PROXY`/`NO_PROXY` helper with matching backup/restore semantics | M |
 | 8.3 | **PAC & state-machine tests:** unit tests for PAC script generation/matching and the backup/restore state machine (fresh enable, disable, crash + stale startup recovery, existing user PAC preservation, GPO/policy read-only lockout), plus cross-platform slim build verification | S |
 
-**Phase 4 exit:** Portable zero-admin Windows & Linux desktop companion where browsers and Electron apps (including T3 Code) can optionally resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding, with verified clean proxy restoration on exit or crash.
+**Verified on Linux with Go 1.27.4.** All 383 tests and subtests passed in each of the default, race and slim runs with no skips. Vet passed for Linux, Windows and macOS. JavaScript syntax, dashboard state transitions in a simulated DOM and the isolated D-Bus watcher under race detection passed. CGO-disabled amd64 slim builds measured 20,262,400 bytes for Windows (19.32 MiB, PowerShell), 26,001,568 bytes for Linux and 19,885,824 bytes for macOS.
+
+The Linux binary served the PAC script during a two-node test. Node.js checked 533 routing cases and fetched an HTTP response from the peer through the proxy selected by the script. Isolated settings tests covered policy lockout, competing processes, a successful command that saved nothing, partial application, failed rollback, retry, clean exit and recovery after a forced stop. Tests used a simulated GNOME settings tool, temporary KDE files on a private bus and a mock Windows registry. No personal settings were changed.
+
+**Open checks.** Before a PR, independently review per-user ownership, policy changes, restoration and shutdown races. Before release, use disposable desktop accounts to check Explorer startup, tray rendering, sign-in services, physical network loss and recovery, Windows registry and WinINet behavior at logoff, GNOME and KDE notifications, and routing in a real browser or Electron app. macOS was cross-built only.
+
+**Phase 4 exit:** Portable zero-admin Windows & Linux desktop companion where browsers and Electron apps (including T3 Code) can optionally resolve `*.ts.net` and `100.64.0.0/10` directly without manual port forwarding, with verified clean proxy restoration on exit or crash.
 
 ---
 
