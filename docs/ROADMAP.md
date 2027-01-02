@@ -2,8 +2,8 @@
 
 ## Where things stand
 
-- **Current baseline:** `v0.3` — Phases 0–2 (Passes 0–4) complete. The CLI supports HTTP and TCP forwards, an authenticated HTTP/SOCKS5 proxy, reverse sharing, exit nodes, profiles, login assistance and peer diagnostics.
-- **Next up:** **Phase 3 — Live Control Plane & Embedded Dashboard**, starting with **Pass 5** (runtime tunnel manager and local API).
+- **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) complete locally. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
+- **Next up:** Phase 4, starting with Pass 7 (desktop companion).
 
 ### Binary Size Baseline & Guideline
 
@@ -17,6 +17,8 @@ Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 | Slim (`v0.2`, Phase 1 complete) | 17.32 | -45.0% | +0.12 MB vs. `v0.1` slim; also verified on Linux (`go test -race`) |
 | Slim (Pass 3) | 18.72 | -40.6% | +1.40 MiB vs. `v0.2` including ACME and the proxy mux |
 | Slim (`v0.3`, Phase 2 complete) | 18.80 | -40.3% | +0.08 MiB for profiles, login and diagnostics |
+| Slim (Pass 5) | 19.07 | -39.4% | Live management and authenticated JSON API |
+| Slim (`v0.4`, Phase 3 complete) | 19.12 | -39.3% | +49.5 KiB from Pass 5 for the embedded dashboard and HTTP defaults |
 
 **Size guideline:** Slim builds stay lean by using `ts_omit_*` and low-dependency discipline, and every pass records its measured size to catch unexpected dependency bloat. Size targets are **soft sanity checks** — never hard ceilings that block useful features.
 
@@ -29,7 +31,7 @@ Work is organized into six logical **Phases** (shippable milestones `v0.1` throu
 | **Phase 0: Foundation & Baseline** | `v0.1` | Pass 0 | Completed | Repo scaffold, v0.1 prototype, slim build scripts, ADRs | Baseline build | 17.20 MB |
 | **Phase 1: Core Architecture & Hardening** | `v0.2` | Pass 1, Pass 2 | Completed | Modular `internal/` layout, all v0.1 audit fixes, loopback/lock safety, pooled transport, graceful teardown | Security & concurrency review | 17.32 MB |
 | **Phase 2: Power-User Networking, Profiles & Diagnostics** | `v0.3` | Pass 3, Pass 4 | Completed | Dual SOCKS5+HTTP mux, `-expose`, `-exit-node`, `-preserve-host`, saved JSON profiles (Windows/Linux/macOS), clean login/log hygiene + `-open`, `-peers` & `-ping` | Slim TLS handshake verified | 18.80 MiB |
-| **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Pending | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | Soft bloat check |
+| **Phase 3: Live Control Plane & Embedded Dashboard** | `v0.4` | Pass 5, Pass 6 | Completed | Live runtime tunnel manager, hardened localhost JSON API, embedded `//go:embed` web UI (zero Electron) | API security review + UI design gate | 19.12 MiB |
 | **Phase 4: Desktop Companion (Windows & Linux) & Optional Per-User PAC** | `v0.5` | Pass 7, Pass 8 | Pending | Zero-CGo Windows tray + Linux autostart (`systemd --user` / XDG) & tray/headless parity, single-instance handoff, crash-safe opt-in per-user PAC | Registry/crash-recovery review + cross-compile | Soft bloat check |
 | **Phase 5: Cross-Platform CI, Releases & Documentation** | `v1.0` | Pass 9 | Pending | GitHub Actions CI + size reporting, tag-driven multi-arch GitHub Releases with checksums, Windows & Linux user guides | Release & doc verification | Soft bloat check |
 
@@ -151,7 +153,7 @@ go test ./...
 
 ---
 
-## Phase 3: Live Control Plane & Embedded Local Dashboard [Pending] (`v0.4`)
+## Phase 3: Live Control Plane & Embedded Local Dashboard [Completed] (`v0.4`)
 
 *Depends on: Phase 2.*
 *Goal:* Add live tunnel management without restarting `tsnet` and ship a lightweight embedded localhost web dashboard (`//go:embed`, zero Electron) while preserving full headless CLI mode across Windows, Linux, and macOS.
@@ -175,7 +177,7 @@ go test ./...
 
 **Pass 5 acceptance:** Tunnels and exit-node state can be managed live via a security-hardened localhost JSON API with zero `tsnet` restarts and full concurrency/security test coverage.
 
-### Pass 6: Embedded Localhost Web Dashboard [Pending] *(UI-heavy — design gate first)*
+### Pass 6: Embedded Localhost Web Dashboard [Completed] *(UI-heavy — design gate first)*
 
 *Depends on: Pass 5.*
 *Package ownership:* `internal/ui/` (`//go:embed` static assets), asset mounting in `internal/api/`.
@@ -187,6 +189,10 @@ go test ./...
 | 6.1 | **Dashboard design spec:** define visual tokens, light/dark themes, component states (login, connected overview, active tunnels, peer browser with direct/DERP latency, exit-node selector, live log panel, error/offline banners), and narrow/desktop responsive rules | S |
 | 6.2 | **Lightweight embedded web UI (`//go:embed`, zero Electron/external runtime):** implement the localhost dashboard wired to the Pass 5 control API (login flow, peer browser with live direct/DERP latency & ping, one-click tunnel creation/edit/toggle, exit-node selector, live traffic/error log) | L |
 | 6.3 | **Visual QA & CLI regression check:** verify light/dark themes and narrow/desktop viewports in a real browser, confirm zero regressions to headless CLI mode, and record the slim binary size delta | M |
+
+**Verified on Linux with Go 1.27.4.** Browser checks covered light and dark at 1440 × 900 and 390 × 844, plus overflow and dialog checks at 320 px. Tested sign-in and connected states, real traffic and counters, peer ping, tunnel creation from a peer, edits, toggles, deletion, exit selection and reset, saving, log filters and pause, conflict feedback, keyboard dismissal, empty and disconnected states. The final browser check had no console errors.
+
+Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, and the three CGO-disabled amd64 slim builds passed. Windows slim measured 20,047,360 bytes (19.12 MiB). One race run timed out saving a profile during high host I/O pressure. Two independent save tests stalled concurrently. An isolated `CGO_ENABLED=1 go test -race -p 1 ./...` run passed all 254 with the original assertions and timeout. No tests were skipped. A local test control server and two nodes exercised the slim binary with and without the dashboard. Native Windows and macOS runtime behavior, public sign-in and public certificate issuance remain unverified.
 
 **Phase 3 exit:** Single portable binary serves a polished, security-hardened localhost dashboard for managing login, peers, exit nodes, and tunnels visually while preserving full headless CLI operation.
 

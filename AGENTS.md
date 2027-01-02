@@ -6,6 +6,9 @@ Tracked repository brief for **taildock** (`github.com/rvyyv-n/taildock`), a por
 
 - `cmd/taildock/`: thin CLI entrypoint wiring flags, state locking, pre-bind validation, `tsnet`, and graceful shutdown.
 - `internal/config/`: CLI flags, strict JSON profiles and overrides, mapping parser, loopback normalization, duplicate/wildcard conflict checks, and fail-fast listener pre-binding.
+- `internal/manager/` owns live rules, cancellation, counters, event history and explicit profile snapshots.
+- `internal/api/` serves the opt-in loopback control API and protects dashboard requests. See [ADR-0009](docs/DECISIONS.md#adr-0009-live-sessions-and-the-localhost-control-boundary).
+- `internal/ui/` embeds the dashboard assets directly.
 - `internal/lock/`: cross-platform exclusive state-dir lockfile (`LockFileEx` on Windows, `Flock` on Unix).
 - `internal/node/`: `tsnet.Server` setup, `Dialer` interface, telemetry defaults, opt-in `-private` relay-only mode (`envknob` + `hostinfo` scrubbing), pooled HTTP/1.1 transport, exit-node preferences, share listeners, login handling and peer diagnostics.
 - `internal/forward/`: HTTP/WebSocket reverse proxy (Host/Origin hardening, redirect/cookie rewriting), TCP forwarding in both directions, TLS termination, `Accept()` backoff, and connection tracking/teardown.
