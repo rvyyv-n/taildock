@@ -17,6 +17,8 @@ Tracked repository brief for **taildock** (`github.com/rvyyv-n/taildock`), a por
 - `internal/forward/`: HTTP/WebSocket reverse proxy (Host/Origin hardening, redirect/cookie rewriting), TCP forwarding in both directions, TLS termination, `Accept()` backoff, and connection tracking/teardown.
 - `internal/proxy/`: Combined SOCKS5 (TCP) and HTTP/HTTPS `CONNECT` proxy with optional shared authentication, hop-by-hop header stripping, streaming flush, trailers, HTTP `101` upgrades, and self-loop/loopback target protection.
 - `scripts/build.ps1`, `scripts/build.sh`: reproducible standard and slim (`ts_omit_*`, `-s -w`) builds and optional user-scope install.
+- `scripts/slim-tags.txt` lists the build tags shared by both local builders and the six portable binaries built by `scripts/release.sh`.
+- `.github/workflows/ci.yml` tests all three platforms. Only tag pushes can publish. See [the release guide](docs/RELEASING.md) for local rehearsals and release checks.
 - `docs/ROADMAP.md`: logical phases (Phases 0–5), numbered build passes (Passes 0–9), acceptance criteria, and verification gates.
 - `docs/DECISIONS.md`: architectural decision records (ADRs).
 - `t3.json`: workspace scripts for T3 Code.
@@ -30,6 +32,8 @@ go test ./...                         # run unit tests
 .\scripts\build.ps1 -Slim             # release/slim build (~19 MB, no logtail)
 .\scripts\build.ps1 -Slim -Install    # slim build + install to $HOME\.local\bin\taildock.exe
 ```
+
+On Linux, run `bash scripts/release.sh` to build and checksum all six targets locally in `dist/dev`. This leaves Git tags and GitHub Releases untouched.
 
 ## Non-Negotiable Invariants
 
