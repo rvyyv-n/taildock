@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export CGO_ENABLED=0
+export CGO_ENABLED=0 LC_ALL=C
 tags=$(paste -sd, scripts/slim-tags.txt)
 version=${1-dev}
 number='(0|[1-9][0-9]*)'
