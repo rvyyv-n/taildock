@@ -3,6 +3,9 @@
 package tray
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +38,30 @@ func TestNotifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("runtime directory bus", func(t *testing.T) {
+		// Reuse this test's private bus as a systemd user session socket.
+		addr, _, _ := strings.Cut(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), ",")
+		path, ok := strings.CutPrefix(addr, "unix:path=")
+		if !ok {
+			t.Fatal("run with a private filesystem-backed D-Bus session")
+		}
+		socket, err := dbus.UnescapeBusAddressValue(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := os.Symlink(socket, filepath.Join(dir, "bus")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_RUNTIME_DIR", dir)
+		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+		view, err := newDesktop(menu{connected, []item{open, quit}}, func(item) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.close()
+		<-sender
+	})
 	click := make(chan item, 2)
 	m := menu{connected, []item{open, quit}}
 	view, err := newDesktop(m, func(i item) { click <- i })

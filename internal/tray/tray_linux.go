@@ -10,6 +10,8 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
+
+	"github.com/rvyyv-n/taildock/internal/sessionbus"
 )
 
 const (
@@ -42,7 +44,7 @@ type notifier struct {
 }
 
 func newDesktop(m menu, dispatch func(item)) (desktop, error) {
-	addr := os.Getenv("DBUS_SESSION_BUS_ADDRESS")
+	addr := sessionbus.Address(os.Getenv)
 	if addr == "" {
 		return nil, errors.New("no desktop session bus")
 	}

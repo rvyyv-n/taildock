@@ -13,6 +13,8 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
+
+	"github.com/rvyyv-n/taildock/internal/sessionbus"
 )
 
 func platformDefaultBackend() (backend, error) {
@@ -53,7 +55,7 @@ func checkGNOMESettingsStoreEnv(getenv func(string) string) error {
 	case "memory", "null":
 		return errors.New("GNOME settings store is non-persistent")
 	}
-	if sessionBusAddress(getenv) == "" {
+	if sessionbus.Address(getenv) == "" {
 		return fmt.Errorf("GNOME settings store unavailable: %w", errNoSessionBus)
 	}
 	return nil
@@ -200,21 +202,8 @@ func (osKDEStore) writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-func sessionBusAddress(getenv func(string) string) string {
-	if addr := strings.TrimSpace(getenv("DBUS_SESSION_BUS_ADDRESS")); addr != "" {
-		return addr
-	}
-	if runtimeDir := strings.TrimSpace(getenv("XDG_RUNTIME_DIR")); filepath.IsAbs(runtimeDir) {
-		sock := filepath.Join(runtimeDir, "bus")
-		if fi, err := os.Stat(sock); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			return "unix:path=" + sock
-		}
-	}
-	return ""
-}
-
 func notifyKDEDBus(_ bool) error {
-	addr := sessionBusAddress(os.Getenv)
+	addr := sessionbus.Address(os.Getenv)
 	if addr == "" {
 		return errNoSessionBus
 	}
