@@ -156,7 +156,7 @@ go test ./...
 *Depends on: Phase 2.*
 *Goal:* Add live tunnel management without restarting `tsnet` and ship a lightweight embedded localhost web dashboard (`//go:embed`, zero Electron) while preserving full headless CLI mode across Windows, Linux, and macOS.
 
-### Pass 5: Runtime Tunnel Manager & Hardened Local Control API [Pending]
+### Pass 5: Runtime Tunnel Manager & Hardened Local Control API [In progress]
 
 *Depends on: Pass 4.*
 *Package ownership:* `internal/manager/`, `internal/api/`, `internal/config/`.
@@ -168,6 +168,8 @@ go test ./...
 | 5.1 | **Runtime tunnel manager (`internal/manager`):** add, edit, start, stop, inspect status/counters, and persist `-http`, `-tcp`, `-expose`, and `-proxy` rules live without restarting `tsnet`, plus a bounded in-memory log/error ring buffer | M |
 | 5.2 | **Hardened localhost control API (`internal/api`):** serve JSON endpoints strictly on `127.0.0.1:<ui-port>` protected by `Host`/`Origin` checks and a per-session token (CSRF and DNS-rebinding resistant) covering node/auth status, peers/ping, exit-node selection, tunnel CRUD, and live logs | M |
 | 5.3 | **Manager & API tests:** concurrency tests for live tunnel lifecycle + config persistence, and security tests asserting rejection of invalid `Host`, cross-origin requests, and missing/invalid session tokens | M |
+
+**Execution order.** [ADR-0009](DECISIONS.md#adr-0009-live-sessions-and-the-localhost-control-boundary) defines ownership and failure handling. Implement per-rule lifetimes, counting and explicit profile snapshots first. Mount the authenticated API before login, then check the integrated process against a local control server. Gate the dashboard on security, race, traffic, saved-profile and platform checks.
 
 **Pass 5 acceptance:** Tunnels and exit-node state can be managed live via a security-hardened localhost JSON API with zero `tsnet` restarts and full concurrency/security test coverage.
 
