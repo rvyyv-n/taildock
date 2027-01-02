@@ -121,18 +121,21 @@ func New(opts Options) *Manager {
 }
 
 // SetAuthURL records the latest interactive Tailscale login URL reported via
-// node.NewUserLogf's OnAuthURL callback while waiting for srv.Up to finish.
-// The login link is exposed exclusively through authenticated Status() and
-// never written into the event ring.
+// node.NewUserLogf's OnAuthURL callback while waiting for srv.Up to finish or
+// when re-authentication is required later in a session. The login link is
+// exposed exclusively through authenticated Status() and never written into
+// the event ring.
 func (m *Manager) SetAuthURL(authURL string) {
 	authURL = strings.TrimSpace(authURL)
 	if authURL == "" {
 		return
 	}
 	m.stateMu.Lock()
-	if !m.ready && m.phase != "stopped" {
+	if m.phase != "stopped" {
 		m.authURL = authURL
-		m.phase = "needs_login"
+		if !m.ready {
+			m.phase = "needs_login"
+		}
 	}
 	m.stateMu.Unlock()
 	m.events.Record("info", "lifecycle", "", "Tailscale authentication required")
@@ -444,22 +447,47 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 	defer cancel()
 	live, err := backend.Status(statusCtx)
 	if err != nil {
+		snap.State = "reconnecting"
 		snap.Warning = fmt.Sprintf("unable to query tailscale status: %v", err)
 		return snap
 	}
 	if live == nil {
+		snap.State = "reconnecting"
 		return snap
 	}
 
 	snap.BackendState = live.BackendState
-	if live.BackendState == "NeedsLogin" && live.AuthURL != "" {
+	switch live.BackendState {
+	case "NeedsLogin":
 		snap.State = "needs_login"
-		snap.AuthURL = live.AuthURL
-	} else if live.BackendState == "Running" {
-		snap.State = "running"
+		if live.AuthURL != "" {
+			snap.AuthURL = live.AuthURL
+		}
+	case "NeedsMachineAuth":
+		snap.State = "needs_machine_auth"
+		if live.AuthURL != "" {
+			snap.AuthURL = live.AuthURL
+		}
+	case "Running":
 		snap.AuthURL = ""
-	} else if live.BackendState != "" {
-		snap.State = strings.ToLower(live.BackendState)
+		if authURL != "" {
+			m.stateMu.Lock()
+			if m.ready && m.authURL == authURL {
+				m.authURL = ""
+			}
+			m.stateMu.Unlock()
+		}
+		if live.Self != nil && !live.Self.Online {
+			snap.State = "reconnecting"
+		} else {
+			snap.State = "running"
+		}
+	case "Starting", "NoState":
+		snap.State = "reconnecting"
+	default:
+		if live.BackendState != "" {
+			snap.State = strings.ToLower(live.BackendState)
+		}
 	}
 
 	if len(live.Health) > 0 {

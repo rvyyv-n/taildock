@@ -75,6 +75,10 @@ type Config struct {
 	UI               bool
 	UIPort           int
 	UIListenAddr     string
+	Desktop          bool
+	NoTray           bool
+	AtSignIn         bool
+	Autostart        string
 	RewriteOrigin    bool
 	PreserveHost     bool
 	Private          bool
@@ -211,6 +215,10 @@ func parseFlagsWithEnv(
 		pingTargetRaw  string
 		uiMode         bool
 		uiPort         int
+		desktopMode    bool
+		noTray         bool
+		atSignIn       bool
+		autostartRaw   string
 		rewriteOrigin  bool
 		preserveHost   bool
 		privateMode    bool
@@ -234,6 +242,10 @@ func parseFlagsWithEnv(
 	fs.StringVar(&pingTargetRaw, "ping", "", "Ping a tailnet peer by IP, MagicDNS name, or hostname and report direct/DERP latency (exits immediately if no listeners are requested)")
 	fs.BoolVar(&uiMode, "ui", false, "Start the local dashboard and control API on 127.0.0.1:<ui-port> for live tunnel management (opt-in; disables implicit default proxy)")
 	fs.IntVar(&uiPort, "ui-port", DefaultUIPort, "Loopback port for the -ui control server on 127.0.0.1 (0 picks an ephemeral port)")
+	fs.BoolVar(&desktopMode, "desktop", false, "Start desktop companion mode with the local dashboard and system tray (implies -ui; disables implicit default proxy)")
+	fs.BoolVar(&noTray, "no-tray", false, "Suppress the system tray icon in desktop mode")
+	fs.BoolVar(&atSignIn, "at-sign-in", false, "Silent startup at user sign-in (requires an explicit valid saved -profile)")
+	fs.StringVar(&autostartRaw, "autostart", "", "Configure per-user sign-in autostart: enable, disable, or systemd (enable/systemd require an explicit valid saved -profile)")
 	fs.BoolVar(&rewriteOrigin, "rewrite-origin", true, "Rewrite Origin header on -http reverse proxies to match upstream")
 	fs.BoolVar(&preserveHost, "preserve-host", false, "Preserve incoming Host header on -http reverse proxies instead of rewriting it to the upstream host")
 	fs.BoolVar(&privateMode, "private", false, "Privacy / relay-only mode: force DERP relays, omit LAN IPs, disable UPnP/NAT-PMP, scrub host metadata")
@@ -271,6 +283,16 @@ func parseFlagsWithEnv(
 		setFlags[f.Name] = true
 	})
 
+	var autostart string
+	if setFlags["autostart"] {
+		autostart = strings.ToLower(strings.TrimSpace(autostartRaw))
+		switch autostart {
+		case "enable", "disable", "systemd":
+		default:
+			return nil, fmt.Errorf("invalid -autostart %q: expected enable, disable, or systemd", autostartRaw)
+		}
+	}
+
 	var pingTarget string
 	if setFlags["ping"] {
 		pingTarget = strings.TrimSpace(pingTargetRaw)
@@ -283,6 +305,49 @@ func parseFlagsWithEnv(
 		return nil, fmt.Errorf("invalid -ui-port %d: port out of range (0-65535)", uiPort)
 	}
 
+	if desktopMode {
+		uiMode = true
+	}
+
+	diagMode := listPeers || pingTarget != ""
+	if autostart != "" {
+		if atSignIn {
+			return nil, errors.New("-autostart cannot be combined with -at-sign-in")
+		}
+		if diagMode {
+			return nil, errors.New("-autostart cannot be combined with -peers or -ping")
+		}
+	}
+	if atSignIn && diagMode {
+		return nil, errors.New("-at-sign-in cannot be combined with -peers or -ping")
+	}
+
+	// Allow disabling autostart even when the saved config file is missing or broken.
+	if autostart == "disable" {
+		cfg := &Config{
+			Desktop:   desktopMode,
+			NoTray:    noTray,
+			Autostart: autostart,
+			UI:        uiMode,
+			UIPort:    uiPort,
+			Verbose:   verbose,
+		}
+		if uiMode {
+			cfg.UIListenAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(uiPort))
+		}
+		return cfg, nil
+	}
+
+	requireExplicitProfile := atSignIn || autostart == "enable" || autostart == "systemd"
+	if requireExplicitProfile {
+		if !setFlags["profile"] || strings.TrimSpace(profileNameRaw) == "" {
+			if autostart != "" {
+				return nil, fmt.Errorf("-autostart %s requires an explicit saved -profile", autostart)
+			}
+			return nil, errors.New("-at-sign-in requires an explicit saved -profile")
+		}
+	}
+
 	loadedConfigPath, saveConfigPath, activeProfileName, activeProfile, err := resolveProfile(
 		setFlags["config"], configPathRaw,
 		setFlags["profile"], profileNameRaw,
@@ -291,12 +356,22 @@ func parseFlagsWithEnv(
 	if err != nil {
 		return nil, err
 	}
+	if requireExplicitProfile {
+		if loadedConfigPath == "" || activeProfile == nil || activeProfileName == "" {
+			if autostart != "" {
+				return nil, fmt.Errorf("-autostart %s requires an explicit valid saved -profile", autostart)
+			}
+			return nil, errors.New("-at-sign-in requires an explicit valid saved -profile")
+		}
+		if err := ValidateProfile(*activeProfile); err != nil {
+			return nil, fmt.Errorf("invalid profile %q: %w", activeProfileName, err)
+		}
+	}
 
 	// Diagnostics-only invocations (-peers or -ping) inherit node identity and
 	// connection settings from the active profile, but never inherit implicit
 	// profile listeners or exit-node mutations so diagnostic checks cannot
 	// unexpectedly bind local ports or start reverse -expose shares.
-	diagMode := listPeers || pingTarget != ""
 	outbound := len(httpSpecs) > 0 || len(tcpSpecs) > 0 || proxyRaw != ""
 
 	hostnameExplicit := setFlags["hostname"]
@@ -399,6 +474,10 @@ func parseFlagsWithEnv(
 		PingTarget:       pingTarget,
 		UI:               uiMode,
 		UIPort:           uiPort,
+		Desktop:          desktopMode,
+		NoTray:           noTray,
+		AtSignIn:         atSignIn,
+		Autostart:        autostart,
 		RewriteOrigin:    rewriteOrigin,
 		PreserveHost:     preserveHost,
 		Private:          privateMode,
@@ -409,7 +488,7 @@ func parseFlagsWithEnv(
 		cfg.UIListenAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(uiPort))
 	}
 
-	if !proxyExplicit && len(httpSpecs) == 0 && len(tcpSpecs) == 0 && len(exposeSpecs) == 0 && len(exposeTLSSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !diagMode && !uiMode {
+	if !proxyExplicit && len(httpSpecs) == 0 && len(tcpSpecs) == 0 && len(exposeSpecs) == 0 && len(exposeTLSSpecs) == 0 && strings.TrimSpace(proxyRaw) == "" && !diagMode && !uiMode && !atSignIn && autostart == "" {
 		proxyRaw = DefaultProxyAddr
 	}
 
