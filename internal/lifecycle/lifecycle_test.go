@@ -266,6 +266,40 @@ func TestConfigureAutostartLinuxOwnedFileProtectionAndRollback(t *testing.T) {
 	}
 }
 
+func TestFailedSystemdProfileSwitch(t *testing.T) {
+	for _, failure := range []string{"daemon-reload", "enable"} {
+		t.Run(failure, func(t *testing.T) {
+			base := t.TempDir()
+			unit := filepath.Join(base, "systemd", "user", systemdUnitName)
+			previous := systemdManagedMarker + "\n[Service]\nExecStart=/bin/taildock -desktop -at-sign-in -profile office\n"
+			if err := writeFileAtomicallyPrivate(unit, []byte(previous)); err != nil {
+				t.Fatal(err)
+			}
+			failed, reloaded := false, false
+			deps := autostartDeps{
+				getenv: func(string) string { return base },
+				runCommand: func(_ context.Context, _ string, args ...string) error {
+					if !failed && args[1] == failure {
+						failed = true
+						return errors.New("systemctl failed")
+					}
+					if failed && args[1] == "daemon-reload" {
+						data, err := os.ReadFile(unit)
+						reloaded = err == nil && string(data) == previous
+					}
+					return nil
+				},
+			}
+			if err := enableLinuxSystemd(t.Context(), "/bin/taildock", autostartArgs("/cfg", "personal"), deps); err == nil {
+				t.Fatal("profile switch unexpectedly succeeded")
+			}
+			if data, err := os.ReadFile(unit); err != nil || string(data) != previous || !reloaded {
+				t.Fatalf("failed change did not restore and reload previous unit: %q, %v", data, err)
+			}
+		})
+	}
+}
+
 func TestConfigureAutostartWindowsShortcutMock(t *testing.T) {
 	tmp := t.TempDir()
 	startupDir := filepath.Join(tmp, "Startup")

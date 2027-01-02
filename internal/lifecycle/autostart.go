@@ -222,7 +222,7 @@ func enableLinuxXDG(ctx context.Context, exePath string, args []string, deps aut
 		return err
 	}
 	desktopPath := filepath.Join(cfgBase, "autostart", xdgDesktopName)
-	if _, err := checkOwnedRegularFile(desktopPath, xdgManagedMarker); err != nil {
+	if _, err := readOwnedRegularFile(desktopPath, xdgManagedMarker); err != nil {
 		return err
 	}
 
@@ -249,7 +249,7 @@ func enableLinuxXDG(ctx context.Context, exePath string, args []string, deps aut
 
 	// Report cleanup failure so users can resolve duplicate startup entries.
 	unitPath := filepath.Join(cfgBase, "systemd", "user", systemdUnitName)
-	if owned, checkErr := checkOwnedRegularFile(unitPath, systemdManagedMarker); checkErr == nil && owned {
+	if owned, checkErr := readOwnedRegularFile(unitPath, systemdManagedMarker); checkErr == nil && owned != nil {
 		return removeLinuxSystemdUnit(ctx, unitPath, deps)
 	}
 	return nil
@@ -261,7 +261,7 @@ func enableLinuxSystemd(ctx context.Context, exePath string, args []string, deps
 		return err
 	}
 	unitPath := filepath.Join(cfgBase, "systemd", "user", systemdUnitName)
-	existed, err := checkOwnedRegularFile(unitPath, systemdManagedMarker)
+	previous, err := readOwnedRegularFile(unitPath, systemdManagedMarker)
 	if err != nil {
 		return err
 	}
@@ -290,23 +290,42 @@ func enableLinuxSystemd(ctx context.Context, exePath string, args []string, deps
 		return fmt.Errorf("write systemd user unit: %w", err)
 	}
 
+	// An already-enabled service can start the replacement profile on the
+	// next sign-in even when systemctl reports a failed update.
+	rollback := func(cause error) error {
+		current, err := readOwnedRegularFile(unitPath, systemdManagedMarker)
+		if err != nil {
+			return errors.Join(cause, err)
+		}
+		if string(current) != content {
+			return errors.Join(cause, errors.New("startup unit changed during update, leaving the newer version intact"))
+		}
+		if previous == nil {
+			err = os.Remove(unitPath)
+		} else {
+			err = writeFileAtomicallyPrivate(unitPath, previous)
+		}
+		if err != nil {
+			return errors.Join(cause, fmt.Errorf("restore previous systemd unit: %w", err))
+		}
+		reloadCtx, cancel := context.WithTimeout(ctx, autostartCommandTimeout)
+		defer cancel()
+		if err := deps.runCommand(reloadCtx, "systemctl", "--user", "daemon-reload"); err != nil {
+			return errors.Join(cause, fmt.Errorf("reload restored systemd configuration: %w", err))
+		}
+		return cause
+	}
 	cmdCtx, cancel := context.WithTimeout(ctx, autostartCommandTimeout)
 	defer cancel()
 	if err := deps.runCommand(cmdCtx, "systemctl", "--user", "daemon-reload"); err != nil {
-		if !existed {
-			_ = os.Remove(unitPath)
-		}
-		return fmt.Errorf("reload systemd user units: %w", err)
+		return rollback(fmt.Errorf("reload systemd user units: %w", err))
 	}
 	if err := deps.runCommand(cmdCtx, "systemctl", "--user", "enable", systemdUnitName); err != nil {
-		if !existed {
-			_ = os.Remove(unitPath)
-		}
-		return fmt.Errorf("enable systemd user unit: %w", err)
+		return rollback(fmt.Errorf("enable systemd user unit: %w", err))
 	}
 
 	desktopPath := filepath.Join(cfgBase, "autostart", xdgDesktopName)
-	if owned, checkErr := checkOwnedRegularFile(desktopPath, xdgManagedMarker); checkErr == nil && owned {
+	if owned, checkErr := readOwnedRegularFile(desktopPath, xdgManagedMarker); checkErr == nil && owned != nil {
 		return os.Remove(desktopPath)
 	}
 	return nil
@@ -324,11 +343,11 @@ func disableLinuxAutostart(ctx context.Context, deps autostartDeps) error {
 	}
 
 	unitPath := filepath.Join(cfgBase, "systemd", "user", systemdUnitName)
-	exists, err := checkOwnedRegularFile(unitPath, systemdManagedMarker)
+	unit, err := readOwnedRegularFile(unitPath, systemdManagedMarker)
 	if err != nil {
 		return err
 	}
-	if exists {
+	if unit != nil {
 		return removeLinuxSystemdUnit(ctx, unitPath, deps)
 	}
 	return nil
@@ -435,37 +454,37 @@ func checkOwnedWindowsShortcut(ctx context.Context, lnkPath string, deps autosta
 	return true, nil
 }
 
-func checkOwnedRegularFile(path, marker string) (bool, error) {
+func readOwnedRegularFile(path, marker string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return nil, nil
 		}
-		return false, fmt.Errorf("stat %s: %w", path, err)
+		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return true, fmt.Errorf("refusing to modify non-regular file %s", path)
+		return nil, fmt.Errorf("refusing to modify non-regular file %s", path)
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		return true, fmt.Errorf("open %s: %w", path, err)
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
 
 	data, err := io.ReadAll(io.LimitReader(f, maxOwnedFileBytes+1))
 	if err != nil {
-		return true, fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	if len(data) > maxOwnedFileBytes || !slices.Contains(strings.Split(string(data), "\n"), marker) {
-		return true, fmt.Errorf("refusing to modify unmanaged file %s", path)
+		return nil, fmt.Errorf("refusing to modify unmanaged file %s", path)
 	}
-	return true, nil
+	return data, nil
 }
 
 func removeOwnedFile(path, marker string) (bool, error) {
-	exists, err := checkOwnedRegularFile(path, marker)
-	if err != nil || !exists {
+	data, err := readOwnedRegularFile(path, marker)
+	if err != nil || data == nil {
 		return false, err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
