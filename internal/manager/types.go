@@ -143,19 +143,21 @@ type TunnelSummarySnapshot struct {
 // StatusSnapshot is returned by GET /api/v1/status both during sign-in and
 // after the Tailscale node is live.
 type StatusSnapshot struct {
-	State        string                `json:"state"`
-	Ready        bool                  `json:"ready"`
-	BackendState string                `json:"backend_state,omitempty"`
-	AuthURL      string                `json:"auth_url,omitempty"`
-	Hostname     string                `json:"hostname"`
-	Private      bool                  `json:"private"`
-	Self         *SelfSnapshot         `json:"self,omitempty"`
-	Tailnet      *TailnetSnapshot      `json:"tailnet,omitempty"`
-	ExitNode     *ExitNodeSnapshot     `json:"exit_node,omitempty"`
-	Profile      ProfileStatusSnapshot `json:"profile"`
-	Tunnels      TunnelSummarySnapshot `json:"tunnels"`
-	Health       []string              `json:"health,omitempty"`
-	Warning      string                `json:"warning,omitempty"`
+	PreserveHost  bool                  `json:"preserve_host"`
+	RewriteOrigin bool                  `json:"rewrite_origin"`
+	State         string                `json:"state"`
+	Ready         bool                  `json:"ready"`
+	BackendState  string                `json:"backend_state,omitempty"`
+	AuthURL       string                `json:"auth_url,omitempty"`
+	Hostname      string                `json:"hostname"`
+	Private       bool                  `json:"private"`
+	Self          *SelfSnapshot         `json:"self,omitempty"`
+	Tailnet       *TailnetSnapshot      `json:"tailnet,omitempty"`
+	ExitNode      *ExitNodeSnapshot     `json:"exit_node,omitempty"`
+	Profile       ProfileStatusSnapshot `json:"profile"`
+	Tunnels       TunnelSummarySnapshot `json:"tunnels"`
+	Health        []string              `json:"health,omitempty"`
+	Warning       string                `json:"warning,omitempty"`
 }
 
 // PeerSnapshot is the JSON representation of a tailnet peer with exit capability.

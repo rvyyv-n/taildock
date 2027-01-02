@@ -232,7 +232,7 @@ func parseFlagsWithEnv(
 	fs.StringVar(&exitNodeRaw, "exit-node", "", "Route outbound traffic through a tailnet exit node (peer IP, MagicDNS name, hostname, or auto:any; pass \"\" to clear)")
 	fs.BoolVar(&listPeers, "peers", false, "Print reachable tailnet peers with OS, route, and shared status (exits immediately if no listeners are requested)")
 	fs.StringVar(&pingTargetRaw, "ping", "", "Ping a tailnet peer by IP, MagicDNS name, or hostname and report direct/DERP latency (exits immediately if no listeners are requested)")
-	fs.BoolVar(&uiMode, "ui", false, "Start the localhost control API on 127.0.0.1:<ui-port> for live tunnel management (opt-in; disables implicit default proxy)")
+	fs.BoolVar(&uiMode, "ui", false, "Start the local dashboard and control API on 127.0.0.1:<ui-port> for live tunnel management (opt-in; disables implicit default proxy)")
 	fs.IntVar(&uiPort, "ui-port", DefaultUIPort, "Loopback port for the -ui control server on 127.0.0.1 (0 picks an ephemeral port)")
 	fs.BoolVar(&rewriteOrigin, "rewrite-origin", true, "Rewrite Origin header on -http reverse proxies to match upstream")
 	fs.BoolVar(&preserveHost, "preserve-host", false, "Preserve incoming Host header on -http reverse proxies instead of rewriting it to the upstream host")

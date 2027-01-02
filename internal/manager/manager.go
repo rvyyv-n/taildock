@@ -417,6 +417,7 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 	m.mu.Unlock()
 
 	snap := StatusSnapshot{
+		PreserveHost: m.opts.DefaultPreserveHost, RewriteOrigin: m.opts.DefaultRewriteOrigin,
 		State:    phase,
 		Ready:    ready,
 		AuthURL:  authURL,

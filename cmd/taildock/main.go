@@ -26,6 +26,7 @@ import (
 	"github.com/rvyyv-n/taildock/internal/manager"
 	"github.com/rvyyv-n/taildock/internal/node"
 	"github.com/rvyyv-n/taildock/internal/proxy"
+	"github.com/rvyyv-n/taildock/internal/ui"
 )
 
 func main() {
@@ -172,6 +173,7 @@ func run(args []string) error {
 		apiSrv, err = api.NewServer(api.Options{
 			Manager:    mgr,
 			ListenAddr: uiAddr,
+			StaticFS:   ui.Assets,
 		})
 		if err != nil {
 			_ = uiLn.Close()
@@ -191,7 +193,7 @@ func run(args []string) error {
 			<-apiDone
 		}()
 
-		fmt.Printf("Control API active:     %s\n", apiSrv.DashboardURL())
+		fmt.Printf("Local dashboard:        %s\n", apiSrv.DashboardURL())
 	}
 
 	var notes []string
@@ -202,7 +204,7 @@ func run(args []string) error {
 		notes = append(notes, "private relay-only mode")
 	}
 	if cfg.UI {
-		notes = append(notes, "control API")
+		notes = append(notes, "dashboard")
 	}
 	modeNote := ""
 	if len(notes) > 0 {
