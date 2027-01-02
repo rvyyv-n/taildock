@@ -3,7 +3,7 @@
 ## Where things stand
 
 - **Current baseline:** `v0.4` — Phases 0–3 (Passes 0–6) merged into main. The headless CLI and profiles now share a binary with opt-in live controls and an embedded dashboard.
-- **In progress:** Phase 4, Pass 7 (desktop companion). Pass 8 follows lifecycle verification.
+- **In progress:** Phase 4, Pass 8 (per-user PAC). Pass 7 passed the local verification gate.
 
 ### Binary Size Baseline & Guideline
 
@@ -19,6 +19,7 @@ Measured on `tailscale.com v1.106.8` (`windows/amd64`, `CGO_ENABLED=0`):
 | Slim (`v0.3`, Phase 2 complete) | 18.80 | -40.3% | +0.08 MiB for profiles, login and diagnostics |
 | Slim (Pass 5) | 19.07 | -39.4% | Live management and authenticated JSON API |
 | Slim (`v0.4`, Phase 3 complete) | 19.12 | -39.3% | +49.5 KiB from Pass 5 for the embedded dashboard and HTTP defaults |
+| Slim (Pass 7) | 19.25 | -38.9% | Desktop sessions and native Windows tray |
 
 **Size guideline:** Slim builds stay lean by using `ts_omit_*` and low-dependency discipline, and every pass records its measured size to catch unexpected dependency bloat. Size targets are **soft sanity checks** — never hard ceilings that block useful features.
 
@@ -203,7 +204,7 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 *Depends on: Phase 3.*
 *Goal:* Deliver a zero-admin desktop companion on Windows and Linux (native tray / headless lifecycle, user-scope autostart, single-instance handoff) plus optional crash-safe per-user PAC auto-routing so browsers and Electron apps (including T3 Code) can resolve `*.ts.net` and `100.x.y.z` directly without manual port forwarding.
 
-### Pass 7: Native System Tray & Zero-Admin Autostart (Windows & Linux) [In progress]
+### Pass 7: Native System Tray & Zero-Admin Autostart (Windows & Linux) [Completed]
 
 *Depends on: Pass 6.*
 *Package ownership:* `internal/tray/` (Windows build-tagged + Linux StatusNotifier/headless support + macOS stub), `internal/lifecycle/`, `cmd/taildock/`.
@@ -220,7 +221,9 @@ Vet, JavaScript syntax, 254 tests and subtests in both standard and slim runs, a
 
 On Windows and Linux, enable a saved profile for sign-in and start offline. Bring the network up and verify a new connection through the selected tunnel succeeds without opening the dashboard. Stop one tunnel, interrupt the network, then reconnect. Verify the remaining tunnels accept new connections without duplicate listeners and the stopped tunnel stays off.
 
-### Pass 8: Crash-Safe Per-User PAC Auto-Routing [Pending]
+**Verified on Linux with Go 1.27.4.** All 292 tests and subtests passed in each of the default, race and slim runs with no skips. Linux and Windows vet, JavaScript syntax, a private D-Bus watcher test under race detection and CGO-disabled amd64 slim builds passed. PowerShell built Windows at 20,182,528 bytes (19.25 MiB), Linux measured 25,895,072 bytes and macOS 19,869,072 bytes. Two local nodes tested a delayed control connection at sign-in, both selected forwards, owner handoff via a test launcher, service loss, reconnection, manual stop and shutdown. Settings tests used private files and mocked OS commands. Native Windows execution, graphical tray rendering, live login services and physical network changes still need desktop validation.
+
+### Pass 8: Crash-Safe Per-User PAC Auto-Routing [In progress]
 
 *Depends on: Pass 7 (tray/dashboard toggle and clean shutdown hooks).*
 *Package ownership:* `internal/pac/`, wiring in `internal/api/`, `internal/tray/`, and `cmd/taildock/`.
