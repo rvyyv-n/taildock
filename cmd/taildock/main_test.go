@@ -2,8 +2,11 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,5 +80,34 @@ func TestProxyEnv(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "HTTP_PROXY=http://127.0.0.1:1055 ") || !strings.Contains(output.String(), "NO_PROXY=localhost,127.0.0.1,::1 ") {
 		t.Fatal(output.String())
+	}
+}
+
+func TestVersion(t *testing.T) {
+	if arg := os.Getenv("TAILDOCK_TEST_VERSION_ARG"); arg == "-version" || arg == "--version" {
+		os.Args = []string{"taildock", arg}
+		main()
+		os.Exit(0)
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "LOCALAPPDATA", "APPDATA"} {
+		t.Setenv(key, dir)
+	}
+	// Fail if version reporting attempts to read settings or recover state.
+	pacDir := filepath.Join(dir, "taildock", "pac")
+	if err := os.MkdirAll(pacDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pacDir, "journal.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"-version", "--version"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestVersion$")
+		cmd.Env = append(os.Environ(), "TAILDOCK_TEST_VERSION_ARG="+arg)
+		got, err := cmd.CombinedOutput()
+		want := fmt.Sprintf("taildock %s (%s, %s/%s, %s)\n", version, revision, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: got %q, %v, want %q", arg, got, err, want)
+		}
 	}
 }

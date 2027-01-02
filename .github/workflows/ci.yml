@@ -1,9 +1,10 @@
-name: CI
+name: CI and releases
 
 on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -37,6 +38,8 @@ jobs:
 
   package:
     runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.build.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,4 +51,41 @@ jobs:
       - name: Test the slim configuration
         run: CGO_ENABLED=0 go test -tags "$(paste -sd, scripts/slim-tags.txt)" ./...
       - name: Build portable binaries and report sizes
-        run: bash scripts/release.sh
+        id: build
+        env:
+          VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || 'dev' }}
+        run: |
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          bash scripts/release.sh "$VERSION"
+          actual=$("dist/$VERSION/taildock-linux-amd64" -version)
+          test "$actual" = "taildock $VERSION ($(git rev-parse HEAD), linux/amd64, $(go env GOVERSION))"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+        with:
+          name: portable
+          path: dist/${{ github.ref_name }}/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portable
+          path: release
+      - name: Verify and publish the tested files
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.package.outputs.revision }}
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$REVISION"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "taildock $GITHUB_REF_NAME" \
+            taildock-{linux,darwin}-{amd64,arm64} taildock-windows-{amd64,arm64}.exe SHA256SUMS
