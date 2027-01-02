@@ -125,6 +125,10 @@ func TestRoutingConsentAndRestore(t *testing.T) {
 	if !reg.Active() || m.PACScript() == "" || !m.Status(context.Background()).PAC.RestorePending {
 		t.Fatal("failed restore lost ownership")
 	}
+	call("PUT", path, enable, host, "", true, 409)
+	if !reg.Active() || m.PACScript() != script || !m.Status(context.Background()).PAC.RestorePending {
+		t.Fatal("repeated enable lost pending restoration")
+	}
 	route := "/api/v1/tunnels/" + r.ID
 	call("POST", route+"/stop", "", host, "", true, 409)
 	call("PUT", route, `{"enabled":false}`, host, "", true, 409)

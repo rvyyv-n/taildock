@@ -611,6 +611,8 @@ func TestKDEBackendLifecyclePolicyRollbackAndForeignEdits(t *testing.T) {
 			{"sys_key_mode_immutable", "[Proxy Settings]\nProxyType[$i]=1\n", "", nil},
 			{"sys_key_url_immutable", "[Proxy Settings]\nProxy Config Script[$i]=https://corp/pac\n", "", nil},
 			{"user_group_immutable", "", "[Proxy Settings][$i]\nProxyType=0\n", nil},
+			{"user_group_expand", "", "[Proxy Settings][$e]\nProxyType=2\nProxy Config Script=$CORP_PAC\n", nil},
+			{"user_group_delete", "", "[Proxy Settings][$d]\n", nil},
 			{"user_unsupported_modifier", "", "[Proxy Settings]\nProxy Config Script[$e]=$CORP_PAC\n", nil},
 			{"user_not_writable", "", "[Proxy Settings]\nProxyType=0\n", errors.New("permission denied")},
 		}
@@ -636,6 +638,9 @@ func TestKDEBackendLifecyclePolicyRollbackAndForeignEdits(t *testing.T) {
 
 				if err := c.Enable(pacURL); err == nil {
 					t.Fatalf("expected %s to block Enable", tc.name)
+				}
+				if store.writeCalls != 0 {
+					t.Fatal("blocked registration modified kioslaverc")
 				}
 				if c.Active() {
 					t.Fatal("controller must not become active when blocked")

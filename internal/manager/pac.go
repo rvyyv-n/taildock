@@ -60,6 +60,9 @@ func (m *Manager) SetPAC(enable bool) error {
 		return err
 	}
 	state, addr := m.pacStatusLocked()
+	if state.RestorePending {
+		return fmt.Errorf("%w: turn off automatic routing to retry restoring the previous proxy settings", ErrConflict)
+	}
 	if state.Enabled {
 		return nil
 	}

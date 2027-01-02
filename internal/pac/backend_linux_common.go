@@ -532,10 +532,14 @@ func inspectKConfigProxy(data []byte) (locked bool, unsupportedModifier bool) {
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			inHeader = false
-			if isImmutableProxyGroupHeader(line) {
-				return true, false
+			suffix, proxyGroup := strings.CutPrefix(line, "["+kdeProxyGroup+"]")
+			inProxyGroup = proxyGroup && suffix == ""
+			if proxyGroup && strings.Contains(suffix, "[$") {
+				if strings.Contains(suffix, "$i") {
+					return true, false
+				}
+				unsupportedModifier = true
 			}
-			inProxyGroup = line == "["+kdeProxyGroup+"]"
 			continue
 		}
 		if !inProxyGroup {
@@ -558,14 +562,6 @@ func inspectKConfigProxy(data []byte) (locked bool, unsupportedModifier bool) {
 		}
 	}
 	return false, unsupportedModifier
-}
-
-func isImmutableProxyGroupHeader(trimmed string) bool {
-	if !strings.HasPrefix(trimmed, "["+kdeProxyGroup+"]") {
-		return false
-	}
-	rest := trimmed[len("["+kdeProxyGroup+"]"):]
-	return strings.Contains(rest, "[$i]") || strings.Contains(rest, "$i")
 }
 
 func splitKConfigKey(rawKey string) (base, mod string) {
